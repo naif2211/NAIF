@@ -41,12 +41,14 @@ async function getDoc(path, options) {
 function seriesId(href) {
   try {
     const parts = new URL(href, BASE).pathname.split("/").filter(Boolean);
+    if (parts[0] === "index.php") parts.shift();
     return parts[0] === "series" && parts.length === 2 ? decodeURIComponent(parts[1]) : null;
   } catch (_) { return null; }
 }
 function chapterInfo(href) {
   try {
     const parts = new URL(href, BASE).pathname.split("/").filter(Boolean);
+    if (parts[0] === "index.php") parts.shift();
     if (parts[0] !== "series" || parts.length < 3) return null;
     return { mangaId: decodeURIComponent(parts[1]), chapterId: decodeURIComponent(parts[2]), url: new URL(href, BASE).href };
   } catch (_) { return null; }
@@ -145,8 +147,8 @@ const plugin = {
   async popular(offset) {
     const page = Math.floor(Math.max(0, Number(offset) || 0) / PAGE_SIZE) + 1;
     const paths = page === 1
-      ? ["/", "/manga/"]
-      : ["/?page=" + page, "/manga/?page=" + page];
+      ? ["/", "/index.php", "/manga/"]
+      : ["/?page=" + page, "/index.php?page=" + page, "/manga/?page=" + page];
     for (const path of paths) {
       try {
         const found = parseCards(await getDoc(path));
@@ -182,7 +184,7 @@ const plugin = {
   async detail(id) {
     const mangaId = detailId(id);
     if (!mangaId || mangaId.includes("/")) throw new Error("Invalid Olympus Staff manga ID");
-    const doc = await getDoc("/series/" + encodeURIComponent(mangaId));
+    const doc = await getDoc("/index.php/series/" + encodeURIComponent(mangaId));
     const title = clean(doc.querySelector("h1")?.text()) ||
       clean(doc.querySelector('meta[property="og:title"]')?.attr("content")) || mangaId;
     const cover = absolute(doc.querySelector('meta[property="og:image"]')?.attr("content")) ||
@@ -205,7 +207,7 @@ const plugin = {
     if (pages > 1) {
       for (let page = 2; page <= pages; page++) {
         try {
-          const extra = parseChapters(await getDoc("/series/" + encodeURIComponent(mangaId) + "?page=" + page), mangaId);
+          const extra = parseChapters(await getDoc("/index.php/series/" + encodeURIComponent(mangaId) + "?page=" + page), mangaId);
           const seen = new Set(chapters.map(ch => ch.id));
           for (const ch of extra) if (!seen.has(ch.id)) {
             chapters.push(ch);
