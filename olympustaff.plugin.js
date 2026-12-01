@@ -73,8 +73,8 @@ function bsToSummary(el) {
 
 const plugin = {
   id: "olympustaff",
-  name: "Olympus Staff",
-  version: "1.0.4",
+  name: "Team X",
+  version: "1.0.5",
 
   // Homepage: 40 items/page. Genre-filtered /series listing: 10 items/page.
   async popular(offset, tagId) {
