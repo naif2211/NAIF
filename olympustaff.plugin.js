@@ -74,7 +74,7 @@ function bsToSummary(el) {
 const plugin = {
   id: "olympustaff",
   name: "Olympus Staff",
-  version: "1.0.3",
+  version: "1.0.4",
 
   // Homepage: 40 items/page. Genre-filtered /series listing: 10 items/page.
   async popular(offset, tagId) {
@@ -91,7 +91,7 @@ const plugin = {
     // exposes series as normal /series/{slug} links.
     doc.querySelectorAll("a").forEach((link) => {
       const href = link.attr("href") || "";
-      const match = href.match(/(?:https?:\\/\\/olympustaff\\.com)?\\/series\\/([^/?#]+)\\/?(?:[?#].*)?$/i);
+      const match = href.match(/(?:https?:\/\/olympustaff\.com)?\/series\/([^/?#]+)\/?(?:[?#].*)?$/i);
       if (!match) return;
       const id = match[1];
       if (!id || seen.has(id)) return;
@@ -99,7 +99,7 @@ const plugin = {
 
       const img = link.querySelector("img");
       const title = (link.attr("title") || link.text() ||
-        img?.attr("alt") || "").replace(/\\s+/g, " ").trim();
+        img?.attr("alt") || "").replace(/\s+/g, " ").trim();
       const cover = abs(img?.attr("data-src") || img?.attr("data-original") ||
         img?.attr("data-lazy-src") || img?.attr("src"));
       results.push({
@@ -185,8 +185,8 @@ const plugin = {
         const chapId = chapterIdFromHref(href);
         if (!chapId || seen.has(chapId)) return;
         const number = chapId.split("/").pop();
-        if (!number || !/^\\d+(?:\\.\\d+)?$/.test(number)) return;
-        const label = (link.text() || "").replace(/\\s+/g, " ").trim();
+        if (!number || !/^\d+(?:\.\d+)?$/.test(number)) return;
+        const label = (link.text() || "").replace(/\s+/g, " ").trim();
         seen.add(chapId);
         chapters.push({
           id: chapId,
@@ -235,8 +235,8 @@ const plugin = {
       images = doc.querySelectorAll("img").filter((img) => {
         const src = img.attr("data-src") || img.attr("data-original") ||
           img.attr("data-lazy-src") || img.attr("src") || "";
-        return /\\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(src) ||
-          /\\/(?:uploads?|chapter|manga|reader)\\//i.test(src);
+        return /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(src) ||
+          /\/(?:uploads?|chapter|manga|reader)\//i.test(src);
       });
     }
     return images
