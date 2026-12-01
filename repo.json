@@ -65,6 +65,15 @@
       "nsfw": false,
       "icon": "https://mangadar.com/favicon.ico",
       "entry": "mangadar.plugin.js"
+    },
+    {
+      "id": "olympustaff",
+      "name": "Olympus Staff",
+      "version": "1.0.0",
+      "lang": "ar",
+      "nsfw": false,
+      "icon": "https://olympustaff.com/favicon.ico",
+      "entry": "olympustaff.plugin.js"
     }
   ]
 }
