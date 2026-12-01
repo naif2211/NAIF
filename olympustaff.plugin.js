@@ -74,7 +74,7 @@ function bsToSummary(el) {
 const plugin = {
   id: "olympustaff",
   name: "Olympus Staff",
-  version: "1.0.1",
+  version: "1.0.2",
 
   // Homepage: 40 items/page. Genre-filtered /series listing: 10 items/page.
   async popular(offset, tagId) {
@@ -119,7 +119,7 @@ const plugin = {
 
   async detail(id) {
     const doc = await getDoc("/series/" + id);
-    const title = doc.querySelector("h1")?.text()?.trim();
+    const title = (doc.querySelector("h1")?.text() || doc.querySelector("h2")?.text() || "").trim();
     if (!title) return null;
 
     // Metadata rows: <div class="full-list-info"><small>label</small>
@@ -140,9 +140,12 @@ const plugin = {
       description: doc.querySelector(".review-content p")?.text()?.trim(),
       status,
       author,
-      lastChapter: doc.querySelector(".chapter-card .chapter-number")
-        ?.text()
-        ?.trim(),
+      lastChapter: (() => {
+        const firstChapter = doc.querySelectorAll("a").find((a) =>
+          !!chapterIdFromHref(a.attr("href") || "")
+        );
+        return firstChapter?.text()?.trim();
+      })(),
     };
   },
 
@@ -154,27 +157,22 @@ const plugin = {
     const chapters = [];
 
     const parseCards = (doc) => {
-      doc.querySelectorAll(".chapter-card").forEach((card) => {
-        const link = card.querySelector(".chapter-link");
-        if (!link) return;
-
+      // Current Team-X pages render chapter rows as ordinary anchors.
+      doc.querySelectorAll("a").forEach((link) => {
         const href = link.attr("href") || "";
         const chapId = chapterIdFromHref(href);
         if (!chapId || seen.has(chapId)) return;
+        const number = chapId.split("/").pop();
+        if (!number || !/^\\d+(?:\\.\\d+)?$/.test(number)) return;
+        const label = (link.text() || "").replace(/\\s+/g, " ").trim();
         seen.add(chapId);
-
-        const ts = parseInt(card.attr("data-date"), 10);
-
         chapters.push({
           id: chapId,
-          chapter: card.attr("data-number") || null,
-          title: card.querySelector(".chapter-title")?.text()?.trim(),
+          chapter: number,
+          title: label || ("الفصل " + number),
           volume: null,
           pages: 0,
           language: "ar",
-          publishAt: isNaN(ts)
-            ? undefined
-            : new Date(ts * 1000).toISOString(),
         });
       });
     };
@@ -183,7 +181,7 @@ const plugin = {
     parseCards(first);
 
     let lastPage = 1;
-    first.querySelectorAll(".pagination a.page-link").forEach((a) => {
+    first.querySelectorAll("a").forEach((a) => {
       const m = (a.attr("href") || "").match(/[?&]page=(\d+)/);
       if (m) lastPage = Math.max(lastPage, parseInt(m[1], 10));
     });
@@ -210,9 +208,18 @@ const plugin = {
   // chapterId is "slug/number"; the reader is server-rendered plain <img> tags.
   async pageUrls(chapterId) {
     const doc = await getDoc("/series/" + chapterId);
-    return doc
-      .querySelectorAll(".image_list img")
-      .map((img) => abs(img.attr("data-src") || img.attr("src")))
+    let images = doc.querySelectorAll(".image_list img");
+    if (!images.length) {
+      images = doc.querySelectorAll("img").filter((img) => {
+        const src = img.attr("data-src") || img.attr("data-original") ||
+          img.attr("data-lazy-src") || img.attr("src") || "";
+        return /\\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(src) ||
+          /\\/(?:uploads?|chapter|manga|reader)\\//i.test(src);
+      });
+    }
+    return images
+      .map((img) => abs(img.attr("data-src") || img.attr("data-original") ||
+        img.attr("data-lazy-src") || img.attr("src")))
       .filter(Boolean);
   },
 
