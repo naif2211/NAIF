@@ -1,232 +1,234 @@
-// Harbor manga source for Olympus Staff / Team-X (Arabic).
-// Uses the public HTML pages and public AJAX search endpoint.
-const BASE = "https://olympustaff.com";
-const PAGE_SIZE = 24;
+// Harbor manga source plugin: Team-X (olympustaff.com)
+//
+// All selectors verified against the live site (Aug 2026):
+//   - popular:  homepage grid ".uta" (40/page, ?page=N),
+//               or "/series?genre=..." (10/page) when a tag filter is active
+//   - search:   /ajax/search server-rendered HTML fragment (no paging)
+//   - detail:   /series/{slug}
+//   - chapters: /series/{slug}?page=N, ".chapter-card" with clean
+//               data-number / data-date attributes; last page read from the
+//               paginator, remaining pages fetched in parallel batches
+//   - pages:    reader ".image_list img"
+//   - tags:     the genre <select> on /series (genre id = its Arabic value)
 
-function clean(value) {
-  return value == null ? "" : String(value).replace(/\\s+/g, " ").trim();
+const BASE = "https://olympustaff.com";
+
+async function getDoc(path) {
+  const res = await harbor.http(BASE + path, { responseType: "text" });
+  if (!res.ok) throw new Error("http " + res.status + " for " + path);
+  return harbor.parseHtml(res.body);
 }
-function absolute(value) {
-  if (!value) return undefined;
-  const raw = String(value).trim();
-  if (!raw || /^(data:|blob:|javascript:)/i.test(raw)) return undefined;
-  try {
-    const url = new URL(raw, BASE + "/");
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    return url.href;
-  } catch (_) { return undefined; }
+
+function abs(url) {
+  if (!url) return undefined;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith("//")) return "https:" + url;
+  if (url.startsWith("/")) return BASE + url;
+  return BASE + "/" + url;
 }
-function attr(el, names) {
-  for (const name of names) {
-    const value = el && el.attr(name);
-    if (value) return value;
-  }
-  return "";
+
+// "https://olympustaff.com/series/martial-peak" -> "martial-peak"
+function seriesIdFromHref(href) {
+  const m = (href || "").match(/\/series\/([^/?#]+)/);
+  return m ? m[1] : null;
 }
-async function request(urlOrPath, options) {
-  const url = /^https?:\\/\\//i.test(String(urlOrPath)) ? String(urlOrPath) : new URL(String(urlOrPath), BASE).href;
-  const opts = Object.assign({
-    responseType: "text",
-    timeoutMs: 30000,
-    headers: { "User-Agent": "Mozilla/5.0", "Referer": BASE + "/" }
-  }, options || {});
-  const response = await harbor.http(url, opts);
-  if (!response || response.ok === false) throw new Error("Olympus Staff HTTP error: " + (response ? response.status : "no response"));
-  return response.body || "";
+
+// "https://olympustaff.com/series/martial-peak/61.5" -> "martial-peak/61.5"
+function chapterIdFromHref(href) {
+  const m = (href || "").match(/\/series\/([^/?#]+\/[^/?#]+)/);
+  return m ? m[1] : null;
 }
-async function getDoc(path, options) {
-  return harbor.parseHtml(await request(path, options));
+
+// Homepage "latest" card: <div class="uta"><div class="imgu"><a><img></a></div>
+//                         <div class="info"><a><h3>Title</h3></a>...</div></div>
+function utaToSummary(el) {
+  const link = el.querySelector(".imgu a");
+  if (!link) return null;
+  const id = seriesIdFromHref(link.attr("href"));
+  if (!id) return null;
+  const img = el.querySelector("img");
+  return {
+    id,
+    title: (el.querySelector(".info h3")?.text() || "").trim() || id,
+    cover: abs(img?.attr("data-src") || img?.attr("src")),
+  };
 }
-function seriesId(href) {
-  try {
-    const parts = new URL(href, BASE).pathname.split("/").filter(Boolean);
-    if (parts[0] === "index.php") parts.shift();
-    return parts[0] === "series" && parts.length === 2 ? decodeURIComponent(parts[1]) : null;
-  } catch (_) { return null; }
-}
-function chapterInfo(href) {
-  try {
-    const parts = new URL(href, BASE).pathname.split("/").filter(Boolean);
-    if (parts[0] === "index.php") parts.shift();
-    if (parts[0] !== "series" || parts.length < 3) return null;
-    return { mangaId: decodeURIComponent(parts[1]), chapterId: decodeURIComponent(parts[2]), url: new URL(href, BASE).href };
-  } catch (_) { return null; }
-}
-function imageValue(img) {
-  return absolute(attr(img, ["data-src", "data-lazy-src", "data-original", "data-image", "data-url", "src"]));
-}
-function parseCards(doc) {
-  const out = [], seen = new Set();
-  for (const a of doc.querySelectorAll('a[href*="/series/"]')) {
-    const id = seriesId(attr(a, ["href"]));
-    if (!id || seen.has(id)) continue;
-    const root = a.parentElement || a;
-    const img = a.querySelector("img") || root.querySelector("img") ||
-      root.parentElement?.querySelector("img");
-    const title = clean(a.querySelector("h1,h2,h3,h4")?.text()) ||
-      clean(attr(a, ["title", "aria-label"])) ||
-      clean(attr(img, ["alt", "title"])) || clean(a.text());
-    if (!title) continue;
-    out.push({ id, title, cover: imageValue(img) });
-    seen.add(id);
-  }
-  return out;
-}
-function parseChapters(doc, mangaId) {
-  const out = [], seen = new Set();
-  const selectors = [
-    "#chaptersContainer .chapter-link[href]",
-    "a.chapter-link[href]",
-    'a[href*="/series/' + mangaId + '/"]'
-  ];
-  for (const selector of selectors) {
-    for (const a of doc.querySelectorAll(selector)) {
-      const info = chapterInfo(attr(a, ["href"]));
-      if (!info || info.mangaId !== String(mangaId) || seen.has(info.url)) continue;
-      const raw = clean(a.querySelector(".chapter-number,.chapter-title")?.text()) ||
-        clean(a.text()) || clean(attr(a, ["title", "aria-label"]));
-      const match = raw.match(/(?:الفصل|chapter|ch\\.?|episode)?\\s*#?\\s*(\\d+(?:\\.\\d+)?)/i);
-      const number = match ? match[1] : info.chapterId;
-      out.push({
-        id: info.url,
-        chapter: number,
-        title: raw || ("الفصل " + number),
-        volume: null,
-        pages: 0,
-        language: "ar"
-      });
-      seen.add(info.url);
-    }
-    if (out.length) break;
-  }
-  out.sort((a, b) => (parseFloat(b.chapter) || 0) - (parseFloat(a.chapter) || 0));
-  return out;
-}
-function parseReaderImages(doc) {
-  const out = [], seen = new Set();
-  const selectors = [
-    ".image_list img.manga-chapter-img",
-    ".image_list img",
-    ".reader img",
-    ".reading-area img",
-    ".chapter-content img",
-    ".reading-content img",
-    "img.manga-chapter-img"
-  ];
-  for (const selector of selectors) {
-    for (const img of doc.querySelectorAll(selector)) {
-      const url = imageValue(img);
-      if (!url || seen.has(url) || /logo|avatar|icon|banner/i.test(url)) continue;
-      out.push(url);
-      seen.add(url);
-    }
-    if (out.length) return out;
-  }
-  return out;
-}
-function paginationPages(doc) {
-  let max = 1;
-  for (const a of doc.querySelectorAll('a[href*="page="]')) {
-    try {
-      const n = Number(new URL(attr(a, ["href"]), BASE).searchParams.get("page"));
-      if (Number.isFinite(n) && n > max) max = n;
-    } catch (_) {}
-  }
-  return Math.min(max, 30);
-}
-function detailId(value) {
-  const raw = String(value || "");
-  return seriesId(raw) || raw.replace(/^\\/+|\\/+$/g, "");
+
+// /series browse card: <div class="bs"><div class="bsx"><a title="Title">
+//                      ...<img>...<div class="tt">Title</div></a></div></div>
+function bsToSummary(el) {
+  const link = el.querySelector("a");
+  if (!link) return null;
+  const id = seriesIdFromHref(link.attr("href"));
+  if (!id) return null;
+  const img = el.querySelector("img");
+  return {
+    id,
+    title:
+      (link.attr("title") || el.querySelector(".tt")?.text() || "").trim() ||
+      id,
+    cover: abs(img?.attr("data-src") || img?.attr("src")),
+  };
 }
 
 const plugin = {
   id: "olympustaff",
   name: "Olympus Staff",
+  version: "1.0.1",
 
-  async popular(offset) {
-    const page = Math.floor(Math.max(0, Number(offset) || 0) / PAGE_SIZE) + 1;
-    const paths = page === 1
-      ? ["/", "/index.php", "/manga/"]
-      : ["/?page=" + page, "/index.php?page=" + page, "/manga/?page=" + page];
-    for (const path of paths) {
-      try {
-        const found = parseCards(await getDoc(path));
-        if (found.length) return found;
-      } catch (_) {}
+  // Homepage: 40 items/page. Genre-filtered /series listing: 10 items/page.
+  async popular(offset, tagId) {
+    if (tagId) {
+      const page = Math.floor(offset / 10) + 1;
+      const doc = await getDoc(
+        "/series?genre=" + encodeURIComponent(tagId) + "&page=" + page
+      );
+      return doc.querySelectorAll(".bs").map(bsToSummary).filter(Boolean);
     }
-    return [];
+    const page = Math.floor(offset / 40) + 1;
+    const doc = await getDoc(page === 1 ? "/" : "/?page=" + page);
+    return doc.querySelectorAll(".box .uta").map(utaToSummary).filter(Boolean);
   },
 
-  async search(query, offset) {
-    const term = clean(query);
-    if (!term) return this.popular(offset);
-    const page = Math.floor(Math.max(0, Number(offset) || 0) / PAGE_SIZE) + 1;
-    try {
-      const doc = await getDoc("/ajax/search?keyword=" + encodeURIComponent(term) + "&page=" + page, {
-        headers: {
-          "User-Agent": "Mozilla/5.0",
-          "Referer": BASE + "/",
-          "X-Requested-With": "XMLHttpRequest"
-        }
-      });
-      const results = parseCards(doc);
-      if (results.length) return results;
-    } catch (_) {}
-    try {
-      const doc = await getDoc("/?s=" + encodeURIComponent(term) + "&page=" + page);
-      const results = parseCards(doc);
-      if (results.length) return results;
-    } catch (_) {}
-    return [];
+  // /ajax/search returns a server-rendered fragment of result anchors.
+  // It is not paginated, so only the first offset returns anything.
+  async search(query, offset, tagId) {
+    if (offset > 0) return [];
+    const doc = await getDoc(
+      "/ajax/search?keyword=" + encodeURIComponent(query)
+    );
+    let results = doc
+      .querySelectorAll("a")
+      .map((a) => {
+        const id = seriesIdFromHref(a.attr("href"));
+        if (!id) return null; // skips the "view all results" footer link
+        const img = a.querySelector("img");
+        return {
+          id,
+          title: (a.querySelector("h4")?.text() || "").trim() || id,
+          cover: abs(img?.attr("data-src") || img?.attr("src")),
+        };
+      })
+      .filter(Boolean);
+
+    // The endpoint ignores genres, so apply the tag filter client-side by
+    // checking each result's detail page would be too slow; instead just
+    // return unfiltered results (tag filters apply to browse only).
+    return results;
   },
 
   async detail(id) {
-    const mangaId = detailId(id);
-    if (!mangaId || mangaId.includes("/")) throw new Error("Invalid Olympus Staff manga ID");
-    const doc = await getDoc("/index.php/series/" + encodeURIComponent(mangaId));
-    const title = clean(doc.querySelector("h1")?.text()) ||
-      clean(doc.querySelector('meta[property="og:title"]')?.attr("content")) || mangaId;
-    const cover = absolute(doc.querySelector('meta[property="og:image"]')?.attr("content")) ||
-      imageValue(doc.querySelector(".manga-image img, .summary_image img, img[alt*='Manga']"));
-    const description = clean(doc.querySelector(".summary__content, .description, .manga-description, .post-content")?.text());
+    const doc = await getDoc("/series/" + id);
+    const title = doc.querySelector("h1")?.text()?.trim();
+    if (!title) return null;
+
+    // Metadata rows: <div class="full-list-info"><small>label</small>
+    //                <small><a ...>value</a></small></div>
+    // Status link href contains "status="; artist link is href="#".
+    let status;
+    let author;
+    doc.querySelectorAll(".full-list-info a").forEach((a) => {
+      const href = a.attr("href") || "";
+      if (href.includes("status=")) status = a.text()?.trim();
+      else if (href === "#" && !author) author = a.text()?.trim();
+    });
+
     return {
-      id: mangaId,
+      id,
       title,
-      cover,
-      description: description || undefined,
-      lastChapter: parseChapters(doc, mangaId)[0]?.title
+      cover: abs(doc.querySelector("img.shadow-sm")?.attr("src")),
+      description: doc.querySelector(".review-content p")?.text()?.trim(),
+      status,
+      author,
+      lastChapter: doc.querySelector(".chapter-card .chapter-number")
+        ?.text()
+        ?.trim(),
     };
   },
 
+  // Series page shows 40 chapters/page. Page 1 also carries the paginator,
+  // whose highest "?page=N" link is the last page. Out-of-range pages return
+  // zero cards (verified), but we never request past lastPage anyway.
   async chapters(id) {
-    const mangaId = detailId(id);
-    const first = await getDoc("/series/" + encodeURIComponent(mangaId));
-    let chapters = parseChapters(first, mangaId);
-    const pages = paginationPages(first);
-    if (pages > 1) {
-      for (let page = 2; page <= pages; page++) {
-        try {
-          const extra = parseChapters(await getDoc("/index.php/series/" + encodeURIComponent(mangaId) + "?page=" + page), mangaId);
-          const seen = new Set(chapters.map(ch => ch.id));
-          for (const ch of extra) if (!seen.has(ch.id)) {
-            chapters.push(ch);
-            seen.add(ch.id);
-          }
-        } catch (_) {}
-      }
+    const seen = new Set();
+    const chapters = [];
+
+    const parseCards = (doc) => {
+      doc.querySelectorAll(".chapter-card").forEach((card) => {
+        const link = card.querySelector(".chapter-link");
+        if (!link) return;
+
+        const href = link.attr("href") || "";
+        const chapId = chapterIdFromHref(href);
+        if (!chapId || seen.has(chapId)) return;
+        seen.add(chapId);
+
+        const ts = parseInt(card.attr("data-date"), 10);
+
+        chapters.push({
+          id: chapId,
+          chapter: card.attr("data-number") || null,
+          title: card.querySelector(".chapter-title")?.text()?.trim(),
+          volume: null,
+          pages: 0,
+          language: "ar",
+          publishAt: isNaN(ts)
+            ? undefined
+            : new Date(ts * 1000).toISOString(),
+        });
+      });
+    };
+
+    const first = await getDoc("/series/" + id);
+    parseCards(first);
+
+    let lastPage = 1;
+    first.querySelectorAll(".pagination a.page-link").forEach((a) => {
+      const m = (a.attr("href") || "").match(/[?&]page=(\d+)/);
+      if (m) lastPage = Math.max(lastPage, parseInt(m[1], 10));
+    });
+
+    const BATCH = 5;
+    for (let start = 2; start <= lastPage; start += BATCH) {
+      const end = Math.min(start + BATCH - 1, lastPage);
+      const docs = await Promise.all(
+        Array.from({ length: end - start + 1 }, (_, i) =>
+          getDoc("/series/" + id + "?page=" + (start + i))
+        )
+      );
+      docs.forEach(parseCards);
     }
-    chapters.sort((a, b) => (parseFloat(b.chapter) || 0) - (parseFloat(a.chapter) || 0));
+
+    // Newest first; parseFloat handles decimal chapters like 61.5.
+    chapters.sort(
+      (a, b) => (parseFloat(b.chapter) || 0) - (parseFloat(a.chapter) || 0)
+    );
+
     return chapters;
   },
 
+  // chapterId is "slug/number"; the reader is server-rendered plain <img> tags.
   async pageUrls(chapterId) {
-    const info = chapterInfo(chapterId);
-    if (!info) throw new Error("Invalid Olympus Staff chapter URL");
-    const doc = await getDoc(info.url);
-    const images = parseReaderImages(doc);
-    if (!images.length) throw new Error("لم يتم العثور على صور الفصل؛ قد يكون الفصل مدفوعاً أو أن الموقع غيّر قارئ الصور.");
-    return images;
-  }
+    const doc = await getDoc("/series/" + chapterId);
+    return doc
+      .querySelectorAll(".image_list img")
+      .map((img) => abs(img.attr("data-src") || img.attr("src")))
+      .filter(Boolean);
+  },
+
+  // Genre list from the filter <select name="genre"> on /series.
+  // The option's value doubles as the query parameter, so it is the tag id.
+  async tags() {
+    const doc = await getDoc("/series");
+    return doc
+      .querySelectorAll("select[name='genre'] option")
+      .map((o) => {
+        const v = (o.attr("value") || "").trim();
+        if (!v) return null; // skips the "تصنيف المانجا" placeholder
+        return { id: v, name: v, group: "التصنيف" };
+      })
+      .filter(Boolean);
+  },
 };
 
 return plugin;
