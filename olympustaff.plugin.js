@@ -13,7 +13,6 @@ function absolute(value) {
   try {
     const url = new URL(raw, BASE + "/");
     if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    if (url.hostname !== "olympustaff.com" && !url.hostname.endsWith(".olympustaff.com")) return undefined;
     return url.href;
   } catch (_) { return undefined; }
 }
