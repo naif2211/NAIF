@@ -107,6 +107,24 @@ function chapterItems(doc, slug) {
 }
 function imageUrls(doc) {
   const out = [], seen = new Set();
+
+  // MangaDar stores reader image URLs in data-mds as Base64 rather than src.
+  // Decode them from the freshly fetched chapter HTML: these URLs are signed
+  // and time-limited, so they must not be constructed or cached.
+  for (const img of doc.querySelectorAll("img[data-mds]")) {
+    const encoded = attr(img, ["data-mds"]);
+    if (!encoded) continue;
+    try {
+      const decoded = atob(encoded.trim());
+      const u = /^https?:\/\//i.test(decoded) ? decoded : "";
+      if (u && !seen.has(u)) {
+        seen.add(u);
+        out.push(u);
+      }
+    } catch (_) {}
+  }
+  if (out.length) return out;
+
   const selectors = [
     ".reader img", ".reading-area img", ".chapter-reader img",
     ".chapter-content img", ".reader-content img", ".reading-content img",
