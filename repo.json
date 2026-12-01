@@ -31,15 +31,6 @@
       "entry": "stellarsaber.plugin.js"
     },
     {
-      "id": "stellarsaber-legacy",
-      "name": "StellarSaber (Legacy)",
-      "version": "1.0.6",
-      "lang": "ar",
-      "nsfw": false,
-      "icon": "https://stellarsaber.pro/favicon.ico",
-      "entry": "stellarsaber-legacy.plugin.js"
-    },
-    {
       "id": "mangatime",
       "name": "MangaTime",
       "version": "1.0.0",
