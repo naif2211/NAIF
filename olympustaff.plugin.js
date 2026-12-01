@@ -74,20 +74,42 @@ function bsToSummary(el) {
 const plugin = {
   id: "olympustaff",
   name: "Olympus Staff",
-  version: "1.0.2",
+  version: "1.0.3",
 
   // Homepage: 40 items/page. Genre-filtered /series listing: 10 items/page.
   async popular(offset, tagId) {
-    if (tagId) {
-      const page = Math.floor(offset / 10) + 1;
-      const doc = await getDoc(
-        "/series?genre=" + encodeURIComponent(tagId) + "&page=" + page
-      );
-      return doc.querySelectorAll(".bs").map(bsToSummary).filter(Boolean);
-    }
-    const page = Math.floor(offset / 40) + 1;
-    const doc = await getDoc(page === 1 ? "/" : "/?page=" + page);
-    return doc.querySelectorAll(".box .uta").map(utaToSummary).filter(Boolean);
+    const pageSize = tagId ? 24 : 40;
+    const page = Math.floor(offset / pageSize) + 1;
+    const path = tagId
+      ? "/series?genre=" + encodeURIComponent(tagId) + "&page=" + page
+      : (page === 1 ? "/" : "/?page=" + page);
+    const doc = await getDoc(path);
+    const seen = new Set();
+    const results = [];
+
+    // Do not depend on old theme classes (.uta/.bs). The live homepage
+    // exposes series as normal /series/{slug} links.
+    doc.querySelectorAll("a").forEach((link) => {
+      const href = link.attr("href") || "";
+      const match = href.match(/(?:https?:\\/\\/olympustaff\\.com)?\\/series\\/([^/?#]+)\\/?(?:[?#].*)?$/i);
+      if (!match) return;
+      const id = match[1];
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+
+      const img = link.querySelector("img");
+      const title = (link.attr("title") || link.text() ||
+        img?.attr("alt") || "").replace(/\\s+/g, " ").trim();
+      const cover = abs(img?.attr("data-src") || img?.attr("data-original") ||
+        img?.attr("data-lazy-src") || img?.attr("src"));
+      results.push({
+        id,
+        title: title || id,
+        cover,
+      });
+    });
+
+    return results;
   },
 
   // /ajax/search returns a server-rendered fragment of result anchors.
