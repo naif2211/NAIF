@@ -84,7 +84,7 @@ function chapterItems(doc, slug) {
   // Scan every anchor instead of relying on a slug-specific CSS selector:
   // chapter lists may contain encoded slugs, nested markup, or alternate
   // chapter URL formats, while the details page itself has a non-chapter link.
-  for (const a of doc.querySelectorAll("a[href]")) {
+  for (const a of doc.querySelectorAll("a")) {
     const href = attr(a, ["href"]);
     const c = chapterFromHref(href);
     if (!c || (slug && c.slug !== slug) || seen.has(c.url)) continue;
