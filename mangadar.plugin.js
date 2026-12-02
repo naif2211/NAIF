@@ -105,6 +105,104 @@ function chapterItems(doc, slug) {
   out.sort((a,b) => (parseFloat(b.chapter)||0) - (parseFloat(a.chapter)||0));
   return out;
 }
+function postId(doc) {
+  const selectors = [
+    "#manga-chapters-holder", "[id^='manga-chapters-holder']",
+    ".manga-chapters-holder", "input.rating-post-id",
+    "input[name='post_id']", "a[data-post]", "link[rel='shortlink']"
+  ];
+  for (const selector of selectors) {
+    const el = doc.querySelector(selector);
+    if (!el) continue;
+    let value = attr(el, ["data-id", "data-post", "value", "href"]);
+    const shortlink = String(value || "").match(/[?&]p=(\d+)/);
+    if (shortlink) value = shortlink[1];
+    if (/^\d+$/.test(String(value || ""))) return String(value);
+  }
+  const bodyClass = attr(doc.querySelector("body"), ["class"]);
+  const classMatch = String(bodyClass).match(/(?:^|\s)postid-(\d+)(?:\s|$)/);
+  return classMatch ? classMatch[1] : null;
+}
+function ajaxConfig(doc) {
+  const scripts = [];
+  const known = doc.querySelector("#wp-manga-js-extra");
+  if (known) scripts.push(known.text() || "");
+  for (const el of doc.querySelectorAll("script")) {
+    const value = el.text() || "";
+    if (value && /ajax_url|manga_id|post_id/i.test(value)) scripts.push(value);
+  }
+  for (const source of scripts) {
+    const ajax = source.match(/["']?ajax_url["']?\s*[:=]\s*["']([^"'\s]+)["']/i);
+    const id = source.match(/["']?(?:manga_id|post_id)["']?\s*[:=]\s*["']?(\d+)["']?/i);
+    if (ajax || id) return { ajaxUrl: ajax ? abs(ajax[1]) : undefined, mangaId: id ? id[1] : undefined };
+  }
+  return null;
+}
+function formEncode(values) {
+  return Object.keys(values).map(k => encodeURIComponent(k) + "=" + encodeURIComponent(String(values[k]))).join("&");
+}
+function declaredChapterCount(doc) {
+  const text = clean(doc.querySelector("body")?.text() || doc.text());
+  const patterns = [
+    /(?:إجمالي\s*)?(?:عدد\s*)?(\d+)\s*الفصول/i,
+    /الفصول\s*\(?\s*(\d+)\s*\)?/i,
+    /total\s*chapters?\s*[:：]?\s*(\d+)/i,
+    /(\d+)\s*chapters?/i
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (match) return Number(match[1]);
+  }
+  return 0;
+}
+async function fetchAjaxChapters(doc, slug) {
+  const config = ajaxConfig(doc);
+  const pid = postId(doc) || config?.mangaId;
+  if (!pid) return [];
+  const ajaxUrl = config?.ajaxUrl || (BASE + "/wp-admin/admin-ajax.php");
+  try {
+    const response = await harbor.http(ajaxUrl, {
+      method: "POST",
+      responseType: "text",
+      timeoutMs: 30000,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "x-requested-with": "XMLHttpRequest",
+        "Referer": BASE + "/manga/" + encodeURIComponent(slug) + "/"
+      },
+      body: formEncode({ action: "manga_get_chapters", manga: pid })
+    });
+    if (!response || response.ok === false) return [];
+    const html = response.body || "";
+    let parsed;
+    try {
+      const json = JSON.parse(html);
+      const candidate = json?.data?.html || json?.data?.content || json?.html || json?.data;
+      parsed = typeof candidate === "string" ? harbor.parseHtml(candidate) : null;
+    } catch (_) {
+      parsed = harbor.parseHtml(html);
+    }
+    return parsed ? chapterItems(parsed, slug) : [];
+  } catch (_) {
+    return [];
+  }
+}
+async function loadChapterList(id) {
+  const slug = String(id || "").replace(/^.*\/manga\//, "").replace(/\/+$/, "");
+  if (!slug || slug.includes("/")) return [];
+  const doc = await get("/manga/" + encodeURIComponent(slug) + "/");
+  let list = chapterItems(doc, slug);
+  const expected = declaredChapterCount(doc);
+
+  // MangaDar lazily loads chapters; the initial HTML may contain only one
+  // start-reading link. A non-empty result does not mean the list is complete.
+  if (!list.length || (expected > 0 && list.length < expected)) {
+    const ajaxList = await fetchAjaxChapters(doc, slug);
+    if (ajaxList.length > list.length) list = ajaxList;
+  }
+  return list;
+}
+
 function imageUrls(doc) {
   const out = [], seen = new Set();
 
@@ -217,24 +315,8 @@ const plugin = {
   },
 
   async chapters(id) {
-    const slug = String(id || "").replace(/^.*\/manga\//, "").replace(/\/+$/, "");
-    const doc = await get("/manga/" + encodeURIComponent(slug) + "/");
-    let list = chapterItems(doc, slug);
-    if (!list.length) {
-      // Some pages expose the full list behind a show-all link.
-      for (const a of doc.querySelectorAll('a[href*="/manga/' + slug + '/"]')) {
-        const href = attr(a, ["href"]);
-        if (/all|chapter|فصل/i.test(clean(a.text()) + " " + href)) {
-          try {
-            const extra = chapterItems(await get(href), slug);
-            if (extra.length > list.length) list = extra;
-          } catch (_) {}
-        }
-      }
-    }
-    return list;
+    return loadChapterList(id);
   },
-
   async pageUrls(chapterId) {
     let url = String(chapterId || "");
     if (!/^https?:\/\//i.test(url)) url = abs(url);
