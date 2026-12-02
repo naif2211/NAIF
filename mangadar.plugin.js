@@ -217,21 +217,72 @@ const plugin = {
   },
 
   async chapters(id) {
-    const slug = String(id || "").replace(/^.*\/manga\//, "").replace(/\/+$/, "");
-    const doc = await get("/manga/" + encodeURIComponent(slug) + "/");
-    let list = chapterItems(doc, slug);
-    if (!list.length) {
-      // Some pages expose the full list behind a show-all link.
-      for (const a of doc.querySelectorAll('a[href*="/manga/' + slug + '/"]')) {
-        const href = attr(a, ["href"]);
-        if (/all|chapter|فصل/i.test(clean(a.text()) + " " + href)) {
-          try {
-            const extra = chapterItems(await get(href), slug);
-            if (extra.length > list.length) list = extra;
-          } catch (_) {}
+    const slug = String(id || "").replace(/^.*\\/manga\\//, "").replace(/\\/+$/, "");
+    if (!slug || slug.includes("/")) throw new Error("Invalid MangaDar manga ID");
+
+    const merge = (target, incoming) => {
+      const seen = new Set(target.map(x => x.id));
+      for (const item of incoming) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          target.push(item);
         }
       }
+      target.sort((a,b) => (parseFloat(b.chapter)||0) - (parseFloat(a.chapter)||0));
+      return target;
+    };
+
+    let list = [];
+    const detailUrl = "/manga/" + encodeURIComponent(slug) + "/";
+    try {
+      list = merge(list, chapterItems(await get(detailUrl), slug));
+    } catch (_) {}
+
+    // MangaDar's detail page lazy-loads its chapter selector with JavaScript.
+    // Ask WordPress for chapter-search results as well; this is still ordinary
+    // HTML and does not depend on executing the site's browser JavaScript.
+    const search = encodeURIComponent(slug.replace(/-/g, " "));
+    const searchPaths = [
+      "/?s=" + search + "&post_type=chapter",
+      "/?s=" + search + "&post_type=wp-manga-chapter",
+      "/latest/?s=" + search,
+      "/?post_type=chapter&s=" + search
+    ];
+
+    for (const path of searchPaths) {
+      try {
+        const found = chapterItems(await get(path), slug);
+        if (found.length) list = merge(list, found);
+      } catch (_) {}
+      if (list.length >= 2) break;
     }
+
+    // Last fallback: recent chapter archive pages. This catches sites where
+    // the chapter search route is disabled but chapter posts are in the
+    // public archive. Stop after several pages with no matching entries.
+    if (list.length < 2) {
+      let emptyPages = 0;
+      for (let page = 1; page <= 8; page++) {
+        const paths = page === 1
+          ? ["/?post_type=chapter", "/latest/"]
+          : ["/latest/page/" + page + "/", "/page/" + page + "/?post_type=chapter"];
+        let pageMatches = [];
+        for (const path of paths) {
+          try {
+            pageMatches = chapterItems(await get(path), slug);
+            if (pageMatches.length) break;
+          } catch (_) {}
+        }
+        if (pageMatches.length) {
+          list = merge(list, pageMatches);
+          emptyPages = 0;
+        } else {
+          emptyPages++;
+        }
+        if (list.length >= 2 && emptyPages >= 3) break;
+      }
+    }
+
     return list;
   },
 
