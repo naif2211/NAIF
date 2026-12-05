@@ -31,7 +31,7 @@ function chapterFromHref(href) {
   const num = m[2].match(/^\d+(?:\.\d+)?/);
   return { slug: decodeURIComponent(m[1]), number: num ? num[0] : m[2], url: BASE + p };
 }
-async function get(path) {
+async function get(path, includeRaw) {
   const url = /^https?:\/\//i.test(String(path)) ? String(path) : abs(path);
   const r = await harbor.http(url, {
     responseType: "text",
@@ -39,7 +39,9 @@ async function get(path) {
     headers: { "User-Agent": "Mozilla/5.0", "Referer": BASE + "/" }
   });
   if (!r || r.ok === false) throw new Error("MangaDar HTTP error: " + (r ? r.status : "no response"));
-  return harbor.parseHtml(r.body || "");
+  const html = String(r.body || "");
+  const doc = harbor.parseHtml(html);
+  return includeRaw ? { doc, html } : doc;
 }
 function attr(el, names) {
   for (const n of names) {
@@ -79,6 +81,48 @@ function cards(doc) {
   }
   return out;
 }
+// Chapters may be stored in Alpine/JavaScript data rather than rendered <a>
+// tags. Read only real chapter URLs from the original HTML (including JSON-
+// escaped URLs); never guess chapter numbers from the reported total.
+function embeddedChapterItems(html, slug) {
+  let text = String(html || "");
+  for (let i = 0; i < 2; i++) {
+    text = text.replace(/\\u002f/gi, "/").replace(/\\\//g, "/");
+  }
+  text = text.replace(/&#(?:47|x2f);/gi, "/").replace(/&amp;/gi, "&");
+  const urls = /(?:https?:\/\/(?:www\.)?mangadar\.com)?\/manga\/[^\/\s"'<>?#\\]+\/\d+(?:\.\d+)?(?:-[^\/\s"'<>?#\\]+)?\/?/gi;
+  const items = [], seen = new Set();
+  let match;
+  while ((match = urls.exec(text)) !== null) {
+    const chapter = chapterFromHref(match[0]);
+    if (!chapter || chapter.slug !== slug || seen.has(chapter.url)) continue;
+    seen.add(chapter.url);
+    items.push({
+      id: chapter.url,
+      chapter: chapter.number,
+      title: "الفصل " + chapter.number,
+      volume: null,
+      pages: 0,
+      language: "ar"
+    });
+  }
+  return items;
+}
+
+function mergeChapterItems(...groups) {
+  const chapters = new Map();
+  for (const group of groups) {
+    for (const item of group) {
+      if (!item || !item.id) continue;
+      const previous = chapters.get(item.id);
+      if (!previous || (previous.title === "الفصل " + previous.chapter &&
+          item.title !== "الفصل " + item.chapter)) chapters.set(item.id, item);
+    }
+  }
+  return Array.from(chapters.values()).sort((a, b) =>
+    (parseFloat(b.chapter) || 0) - (parseFloat(a.chapter) || 0));
+}
+
 function chapterItems(doc, slug) {
   const out = [], seen = new Set();
   // Scan every anchor instead of relying on a slug-specific CSS selector:
@@ -94,7 +138,7 @@ function chapterItems(doc, slug) {
     out.push({
       id: c.url,
       chapter: n,
-      title: raw || ("الفصل " + n),
+      title: /^(?:ابدأ القراءة|start reading|read now)$/i.test(raw) ? ("الفصل " + n) : (raw || ("الفصل " + n)),
       volume: null,
       pages: 0,
       language: "ar"
@@ -190,15 +234,16 @@ async function fetchAjaxChapters(doc, slug) {
 async function loadChapterList(id) {
   const slug = String(id || "").replace(/^.*\/manga\//, "").replace(/\/+$/, "");
   if (!slug || slug.includes("/")) return [];
-  const doc = await get("/manga/" + encodeURIComponent(slug) + "/");
-  let list = chapterItems(doc, slug);
+  const page = await get("/manga/" + encodeURIComponent(slug) + "/", true);
+  const doc = page.doc;
+  let list = mergeChapterItems(chapterItems(doc, slug), embeddedChapterItems(page.html, slug));
   const expected = declaredChapterCount(doc);
 
   // MangaDar lazily loads chapters; the initial HTML may contain only one
   // start-reading link. A non-empty result does not mean the list is complete.
   if (!list.length || (expected > 0 && list.length < expected)) {
     const ajaxList = await fetchAjaxChapters(doc, slug);
-    if (ajaxList.length > list.length) list = ajaxList;
+    list = mergeChapterItems(list, ajaxList);
   }
   return list;
 }
