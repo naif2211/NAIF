@@ -84,6 +84,22 @@ function cards(doc) {
 // Chapters may be stored in Alpine/JavaScript data rather than rendered <a>
 // tags. Read only real chapter URLs from the original HTML (including JSON-
 // escaped URLs); never guess chapter numbers from the reported total.
+function structuredChapterItems(html, slug) {
+  const match = String(html || "").match(/<script\b[^>]*\bid\s*=\s*["']mdg-manga-chapters-json["'][^>]*>([\s\S]*?)<\/script\s*>/i);
+  if (!match) return [];
+  try {
+    const data = JSON.parse(match[1]);
+    if (!Array.isArray(data.rows)) return [];
+    return data.rows.flatMap(row => {
+      if (!Array.isArray(row) || typeof row[2] !== "string") return [];
+      const c = chapterFromHref(row[2]);
+      if (!c || c.slug !== slug) return [];
+      return [{id:c.url, chapter:c.number, title:"الفصل " + c.number,
+        volume:null, pages:0, language:"ar"}];
+    });
+  } catch (_) { return []; }
+}
+
 function embeddedChapterItems(html, slug) {
   let text = String(html || "");
   for (let i = 0; i < 2; i++) {
@@ -236,6 +252,8 @@ async function loadChapterList(id) {
   if (!slug || slug.includes("/")) return [];
   const page = await get("/manga/" + encodeURIComponent(slug) + "/", true);
   const doc = page.doc;
+  const structured = structuredChapterItems(page.html, slug);
+  if (structured.length) return mergeChapterItems(structured);
   let list = mergeChapterItems(chapterItems(doc, slug), embeddedChapterItems(page.html, slug));
   const expected = declaredChapterCount(doc);
 
