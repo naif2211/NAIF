@@ -65,6 +65,15 @@
       "nsfw": false,
       "icon": "https://olympustaff.com/images/TeamX.png",
       "entry": "olympustaff.plugin.js"
+    },
+    {
+      "id": "hijala",
+      "name": "Hijala",
+      "version": "1.0.0",
+      "lang": "ar",
+      "nsfw": false,
+      "icon": "https://hijala.com/wp-content/uploads/2024/10/cropped-hijala-32x32.png",
+      "entry": "hijala.plugin.js"
     }
   ]
 }
