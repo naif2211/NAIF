@@ -67,15 +67,6 @@
       "entry": "olympustaff.plugin.js"
     },
     {
-      "id": "hijala",
-      "name": "Hijala",
-      "version": "1.0.2",
-      "lang": "ar",
-      "nsfw": false,
-      "icon": "https://hijala.com/wp-content/uploads/2024/10/cropped-hijala-32x32.png",
-      "entry": "hijala.plugin.js"
-    },
-       {
       "id": "eshadow",
       "name": "ESHADOW",
       "version": "1.0.4",
