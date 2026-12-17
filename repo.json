@@ -75,10 +75,10 @@
       "icon": "https://hijala.com/wp-content/uploads/2024/10/cropped-hijala-32x32.png",
       "entry": "hijala.plugin.js"
     },
-    {
+       {
       "id": "eshadow",
       "name": "ESHADOW",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://shadowss.net/eshadow-logo.jpg",
