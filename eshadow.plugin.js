@@ -1,11 +1,20 @@
 // Harbor manga source for ESHADOW (shadowss.net)
-// v1.0.2: Handles Next.js Flight outlined refs, reader-page chapter fallback, and /api/img proxy for covers & pages.
+// v1.0.4: Verified against live homepage & reader __next_f payloads; adds homepage
+// chapter fallback, safe Arabic slug decoding, and /api/img cross-origin proxying.
 
 const BASE = "https://shadowss.net";
 const PAGE_SIZE = 24;
 
 function clean(value) {
   return value == null ? "" : String(value).replace(/\s+/g, " ").trim();
+}
+
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(String(value || ""));
+  } catch (_) {
+    return String(value || "");
+  }
 }
 
 function abs(url) {
@@ -43,6 +52,7 @@ async function request(pathOrUrl, options) {
       Referer: BASE + "/"
     }
   }, options || {}));
+  if (typeof response === "string") return response;
   if (!response || response.ok === false) {
     throw new Error("ESHADOW HTTP " + (response ? response.status : "error") + " for " + url);
   }
@@ -181,47 +191,6 @@ function resolveFlightRef(flight, ref) {
   return null;
 }
 
-function extractMangaObject(flight, slug) {
-  let best = null;
-  const score = (obj) => {
-    if (!obj || typeof obj !== "object") return -1;
-    let s = 0;
-    if (Array.isArray(obj.chapters) && obj.chapters.length) s += 100 + obj.chapters.length;
-    else if (typeof obj.chapters === "string" && obj.chapters.startsWith("$")) s += 50;
-    if (obj.description) s += 20;
-    if (obj.cover) s += 10;
-    if (obj.author) s += 5;
-    if (obj.id) s += 5;
-    return s;
-  };
-
-  const consider = (obj) => {
-    if (!obj || !obj.slug || obj.mangaId) return;
-    if (slug && obj.slug !== slug) return;
-    if (score(obj) > score(best)) best = obj;
-  };
-
-  for (const key of ['"manga":{', '"initialManga":{', '"series":{', '"work":{']) {
-    let idx = 0;
-    while ((idx = flight.indexOf(key, idx)) !== -1) {
-      consider(readBalancedObject(flight, idx + key.length - 1));
-      idx += key.length;
-    }
-  }
-
-  if (slug) {
-    const needle = '"slug":"' + slug + '"';
-    let idx = 0;
-    while ((idx = flight.indexOf(needle, idx)) !== -1) {
-      const start = findEnclosingObjectStart(flight, idx, 2500);
-      if (start !== -1) consider(readBalancedObject(flight, start));
-      idx += needle.length;
-    }
-  }
-
-  return best;
-}
-
 function isNovelType(typeValue) {
   const t = clean(typeValue).toLowerCase();
   return t === "novel" || t === "رواية" || t === "light-novel" || t === "web-novel";
@@ -248,14 +217,14 @@ function mediaBasePath(url) {
   }
 }
 
-function toImgProxyUrl(rawUrl, width) {
+function toImgProxyUrl(rawUrl, width, quality) {
   const full = unwrapMediaUrl(rawUrl);
   if (!full) return undefined;
   try {
     const parsed = new URL(full);
     if (parsed.pathname.startsWith("/api/media/")) {
       return BASE + "/api/img?src=" + encodeURIComponent(parsed.pathname + parsed.search) +
-        "&w=" + (width || 1400) + "&q=85";
+        "&w=" + (width || 1400) + "&q=" + (quality || 85);
     }
     return full;
   } catch (_) {
@@ -263,9 +232,8 @@ function toImgProxyUrl(rawUrl, width) {
   }
 }
 
-function extractCatalogFromFlight(flight) {
-  const items = [];
-  const seen = new Set();
+function extractAllMangaObjectsFromFlight(flight) {
+  const out = new Map();
   const needle = '"slug":"';
   let idx = 0;
 
@@ -273,29 +241,45 @@ function extractCatalogFromFlight(flight) {
     const start = findEnclosingObjectStart(flight, idx, 1500);
     idx += needle.length;
     if (start === -1) continue;
+    // Fast-skip chapter objects before running JSON.parse.
+    if (flight.slice(start, idx).includes('"mangaId"')) continue;
+
     const obj = readBalancedObject(flight, start);
     if (!obj || !obj.slug || !obj.title) continue;
     if (obj.mangaId || obj.number != null || isNovelType(obj.type)) continue;
     if (typeof obj.cover !== "string" && !obj.type) continue;
 
-    const id = clean(obj.slug);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-
-    items.push({
-      id,
-      title: clean(obj.title),
-      cover: toImgProxyUrl(obj.cover, 600),
-      altTitles: Array.isArray(obj.altTitles) ? obj.altTitles.map(clean).filter(Boolean) : []
-    });
+    const slug = clean(obj.slug);
+    if (!slug) continue;
+    const prev = out.get(slug);
+    const prevCount = Array.isArray(prev?.chapters) ? prev.chapters.length : -1;
+    const nextCount = Array.isArray(obj.chapters) ? obj.chapters.length : -1;
+    if (!prev || nextCount > prevCount) out.set(slug, obj);
   }
-  return items;
+  return out;
+}
+
+function extractMangaObject(flight, slug) {
+  const target = safeDecode(slug);
+  const all = extractAllMangaObjectsFromFlight(flight);
+  if (target && all.has(target)) return all.get(target);
+  if (slug && all.has(slug)) return all.get(slug);
+
+  for (const key of ['"manga":{', '"initialManga":{', '"series":{', '"work":{']) {
+    let idx = 0;
+    while ((idx = flight.indexOf(key, idx)) !== -1) {
+      const obj = readBalancedObject(flight, idx + key.length - 1);
+      if (obj && obj.slug && (!target || obj.slug === target || obj.slug === slug)) return obj;
+      idx += key.length;
+    }
+  }
+  return null;
 }
 
 function slugFromMangaHref(href) {
   const path = (abs(href) || "").replace(/^https?:\/\/[^/]+/i, "").split(/[?#]/)[0];
   const match = path.match(/^\/manga\/([^/]+)\/?$/i);
-  return match ? decodeURIComponent(match[1]) : null;
+  return match ? safeDecode(match[1]) : null;
 }
 
 async function extractCatalogFromDom(html) {
@@ -321,7 +305,7 @@ async function extractCatalogFromDom(html) {
 
     const rawCover = img?.attr("src") || img?.attr("data-src") || "";
     seen.add(id);
-    items.push({ id, title, cover: toImgProxyUrl(rawCover, 600), altTitles: [] });
+    items.push({ id, title, cover: toImgProxyUrl(rawCover, 560, 80), altTitles: [] });
   }
   return items;
 }
@@ -330,8 +314,13 @@ async function parseCatalog(html) {
   const flight = extractNextFlight(html);
   const merged = new Map();
 
-  for (const item of extractCatalogFromFlight(flight)) {
-    if (!merged.has(item.id)) merged.set(item.id, item);
+  for (const [slug, obj] of extractAllMangaObjectsFromFlight(flight).entries()) {
+    merged.set(slug, {
+      id: slug,
+      title: clean(obj.title),
+      cover: toImgProxyUrl(obj.cover, 560, 80),
+      altTitles: Array.isArray(obj.altTitles) ? obj.altTitles.map(clean).filter(Boolean) : []
+    });
   }
   for (const item of await extractCatalogFromDom(html)) {
     if (!merged.has(item.id)) merged.set(item.id, item);
@@ -362,10 +351,10 @@ function parseChapterId(chapterId) {
   const path = raw.replace(/^https?:\/\/[^/]+/i, "").split(/[?#]/)[0].replace(/^\/+|\/+$/g, "");
   const parts = path.split("/");
   if (parts[0] === "read" && parts.length >= 3) {
-    return { mangaSlug: decodeURIComponent(parts[1]), chapterSlug: decodeURIComponent(parts[2]) };
+    return { mangaSlug: safeDecode(parts[1]), chapterSlug: safeDecode(parts[2]) };
   }
   if (parts.length >= 2) {
-    return { mangaSlug: decodeURIComponent(parts[0]), chapterSlug: decodeURIComponent(parts[1]) };
+    return { mangaSlug: safeDecode(parts[0]), chapterSlug: safeDecode(parts[1]) };
   }
   return null;
 }
@@ -394,7 +383,6 @@ function extractChapterObjectsFromFlight(flight, manga) {
     out.push(ch);
   };
 
-  // Layer 1: Directly inside manga.chapters (array or outlined Flight ref "$1b").
   if (manga) {
     if (Array.isArray(manga.chapters)) {
       manga.chapters.forEach(pushChapter);
@@ -405,7 +393,6 @@ function extractChapterObjectsFromFlight(flight, manga) {
   }
   if (out.length) return out;
 
-  // Layer 2: Any "chapters":[...] array anywhere in Flight payload.
   const arrKey = '"chapters":[';
   let idx = 0;
   while ((idx = flight.indexOf(arrKey, idx)) !== -1) {
@@ -415,7 +402,6 @@ function extractChapterObjectsFromFlight(flight, manga) {
   }
   if (out.length) return out;
 
-  // Layer 3: Any chapter-like JSON object with "number": (even without mangaId).
   const numKey = '"number":';
   let pos = 0;
   while ((pos = flight.indexOf(numKey, pos)) !== -1) {
@@ -432,66 +418,80 @@ function extractChapterObjectsFromFlight(flight, manga) {
   return out;
 }
 
+function buildChapterList(slug, jsonChapters) {
+  const results = [];
+  const seen = new Set();
+  for (const ch of jsonChapters) {
+    if (!ch || !ch.slug || ch.number == null) continue;
+    const cleanSlug = clean(ch.slug);
+    const id = BASE + "/read/" + encodeURIComponent(slug) + "/" + encodeURIComponent(cleanSlug);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const pages = Number(ch.pageCount) || (Array.isArray(ch.pages) ? ch.pages.length : 0);
+    results.push({
+      id,
+      chapter: String(ch.number),
+      title: formatChapterTitle(ch.number, ch.title),
+      volume: null,
+      pages,
+      language: clean(ch.language).toLowerCase() || (/-en$/i.test(cleanSlug) ? "en" : "ar"),
+      publishAt: ch.publishedAt || undefined
+    });
+  }
+  return results;
+}
+
 async function extractChaptersFromPage(html, slug) {
   const flight = extractNextFlight(html);
   const manga = extractMangaObject(flight, slug);
+  const fromFlight = buildChapterList(slug, extractChapterObjectsFromFlight(flight, manga));
+  if (fromFlight.length) return fromFlight;
+
   const results = [];
   const seen = new Set();
-
-  const addEntry = (chapterSlug, number, rawTitle, lang, pageCount, date) => {
+  const addLink = (chapterSlug, num, rawTitle, lang) => {
     const cleanSlug = clean(chapterSlug);
-    if (!cleanSlug || number == null || number === "") return;
-    const chapterId = slug + "/" + cleanSlug;
-    if (seen.has(chapterId)) return;
-    seen.add(chapterId);
+    if (!cleanSlug || !num) return;
+    const id = BASE + "/read/" + encodeURIComponent(slug) + "/" + encodeURIComponent(cleanSlug);
+    if (seen.has(id)) return;
+    seen.add(id);
     results.push({
-      id: chapterId,
-      chapter: String(number),
-      title: formatChapterTitle(number, rawTitle),
+      id,
+      chapter: String(num),
+      title: formatChapterTitle(num, rawTitle),
       volume: null,
-      pages: Number(pageCount) || 0,
-      language: clean(lang).toLowerCase() || (/-en$/i.test(cleanSlug) ? "en" : "ar"),
-      date: date || undefined
+      pages: 0,
+      language: lang || (/-en$/i.test(cleanSlug) ? "en" : "ar")
     });
   };
 
-  for (const ch of extractChapterObjectsFromFlight(flight, manga)) {
-    const pages = Number(ch.pageCount) || (Array.isArray(ch.pages) ? ch.pages.length : 0);
-    addEntry(ch.slug, ch.number, ch.title, ch.language, pages, ch.publishedAt);
+  const doc = await harbor.parseHtml(html);
+  for (const a of doc.querySelectorAll("a")) {
+    const href = a.attr("href") || "";
+    if (!href.includes("/read/")) continue;
+    const parsed = parseChapterId(href);
+    if (!parsed || parsed.mangaSlug !== slug) continue;
+    const text = clean(a.text());
+    const num = chapterNumberFromSlug(parsed.chapterSlug, text);
+    const lang = /^en$/i.test(text) || /-en$/i.test(parsed.chapterSlug) ? "en" : "ar";
+    addLink(parsed.chapterSlug, num, text, lang);
   }
+  if (results.length) return results;
 
-  // DOM <a> scan fallback.
-  if (!results.length) {
-    const doc = await harbor.parseHtml(html);
-    for (const a of doc.querySelectorAll("a")) {
-      const href = a.attr("href") || "";
-      if (!href.includes("/read/")) continue;
-      const parsed = parseChapterId(href);
-      if (!parsed || parsed.mangaSlug !== slug) continue;
-      const text = clean(a.text());
-      const num = chapterNumberFromSlug(parsed.chapterSlug, text);
-      if (!num) continue;
-      const lang = /^en$/i.test(text) || /-en$/i.test(parsed.chapterSlug) ? "en" : "ar";
-      addEntry(parsed.chapterSlug, num, text, lang, 0, undefined);
-    }
-  }
-
-  // Raw HTML / Flight URL scan fallback for /read/{slug}/{chapterSlug}.
-  if (!results.length) {
-    const linkRe = new RegExp("\\/read\\/" + escapeRegExp(slug) + "\\/([a-zA-Z0-9._%-]+)", "gi");
+  const slugVariants = [slug, encodeURIComponent(slug)];
+  for (const variant of slugVariants) {
+    const linkRe = new RegExp("\\/read\\/" + escapeRegExp(variant) + "\\/([a-zA-Z0-9._%-]+)", "gi");
     for (const source of [flight, html]) {
       const normalized = String(source || "").replace(/\\u002f/gi, "/").replace(/\\\//g, "/");
       linkRe.lastIndex = 0;
       let m;
       while ((m = linkRe.exec(normalized)) !== null) {
-        const chapterSlug = decodeURIComponent(m[1]);
+        const chapterSlug = safeDecode(m[1]);
         const num = chapterNumberFromSlug(chapterSlug, "");
-        if (!num) continue;
-        addEntry(chapterSlug, num, "", /-en$/i.test(chapterSlug) ? "en" : "ar", 0, undefined);
+        addLink(chapterSlug, num, "", /-en$/i.test(chapterSlug) ? "en" : "ar");
       }
     }
   }
-
   return results;
 }
 
@@ -528,10 +528,27 @@ function collectSignedChapterUrls(html, flight) {
   return { signedByPath, ordered };
 }
 
+function detailFromMangaObject(slug, manga, chapters) {
+  return {
+    id: slug,
+    title: clean(manga.title) || slug,
+    altTitle: Array.isArray(manga.altTitles) && manga.altTitles.length
+      ? manga.altTitles.map(clean).filter(Boolean).join("، ")
+      : undefined,
+    cover: toImgProxyUrl(manga.cover, 560, 80),
+    description: clean(manga.description) || undefined,
+    author: clean(manga.author) || undefined,
+    artist: clean(manga.artist) || undefined,
+    status: clean(manga.status) || undefined,
+    genres: Array.isArray(manga.genres) ? manga.genres.map(clean).filter(Boolean) : [],
+    lastChapter: chapters.length ? formatChapterTitle(chapters[0].number, chapters[0].title) : undefined
+  };
+}
+
 const plugin = {
   id: "eshadow",
   name: "ESHADOW",
-  version: "1.0.2",
+  version: "1.0.4",
 
   async popular(offset) {
     const start = Math.max(0, Number(offset) || 0);
@@ -551,15 +568,14 @@ const plugin = {
 
     try {
       const page1 = await parseCatalog(await request("/browse"));
+      if (page1.length < PAGE_SIZE) return [];
       const page1Ids = new Set(page1.map((x) => x.id));
-      for (const path of ["/browse?page=" + page, "/browse?sort=popular&page=" + page]) {
-        try {
-          const items = (await parseCatalog(await request(path))).filter((x) => !page1Ids.has(x.id));
-          if (items.length) return stripAlt(items);
-        } catch (_) {}
-      }
-    } catch (_) {}
-    return [];
+      const items = (await parseCatalog(await request("/browse?page=" + page)))
+        .filter((x) => !page1Ids.has(x.id));
+      return stripAlt(items);
+    } catch (_) {
+      return [];
+    }
   },
 
   async search(query, offset) {
@@ -585,46 +601,59 @@ const plugin = {
   },
 
   async detail(id) {
-    const slug = clean(id).replace(/^.*\/manga\//i, "").replace(/^\/+|\/+$/g, "");
-    const html = await request("/manga/" + encodeURIComponent(slug));
-    const flight = extractNextFlight(html);
-    const manga = extractMangaObject(flight, slug);
+    const slug = safeDecode(clean(id).replace(/^.*\/manga\//i, "").replace(/^\/+|\/+$/g, ""));
 
-    if (manga) {
-      const chapters = extractChapterObjectsFromFlight(flight, manga);
-      return {
-        id: slug,
-        title: clean(manga.title) || slug,
-        altTitle: Array.isArray(manga.altTitles) && manga.altTitles.length
-          ? manga.altTitles.map(clean).filter(Boolean).join("، ")
-          : undefined,
-        cover: toImgProxyUrl(manga.cover, 600),
-        description: clean(manga.description) || undefined,
-        author: clean(manga.author) || undefined,
-        artist: clean(manga.artist) || undefined,
-        status: clean(manga.status) || undefined,
-        genres: Array.isArray(manga.genres) ? manga.genres.map(clean).filter(Boolean) : [],
-        lastChapter: chapters.length ? formatChapterTitle(chapters[0].number, chapters[0].title) : undefined
-      };
+    for (const path of ["/manga/" + encodeURIComponent(slug), "/"]) {
+      try {
+        const html = await request(path);
+        const flight = extractNextFlight(html);
+        const manga = extractMangaObject(flight, slug);
+        if (manga) {
+          const chapters = extractChapterObjectsFromFlight(flight, manga);
+          return detailFromMangaObject(slug, manga, chapters);
+        }
+        if (path.startsWith("/manga/")) {
+          const doc = await harbor.parseHtml(html);
+          const h1 = clean(doc.querySelector("h1")?.text());
+          if (h1) {
+            return {
+              id: slug,
+              title: h1,
+              cover: toImgProxyUrl(doc.querySelector("meta[property='og:image']")?.attr("content"), 560, 80),
+              description: clean(doc.querySelector("meta[name='description']")?.attr("content")) || undefined
+            };
+          }
+        }
+      } catch (_) {}
     }
 
-    const doc = await harbor.parseHtml(html);
-    return {
-      id: slug,
-      title: clean(doc.querySelector("h1")?.text()) || slug,
-      cover: toImgProxyUrl(doc.querySelector("meta[property='og:image']")?.attr("content"), 600),
-      description: clean(doc.querySelector("meta[name='description']")?.attr("content")) || undefined
-    };
+    return { id: slug, title: slug };
   },
 
   async chapters(id) {
-    const slug = clean(id).replace(/^.*\/manga\//i, "").replace(/^\/+|\/+$/g, "");
-    const html = await request("/manga/" + encodeURIComponent(slug));
-    let results = await extractChaptersFromPage(html, slug);
+    const slug = safeDecode(clean(id).replace(/^.*\/manga\//i, "").replace(/^\/+|\/+$/g, ""));
+    let results = [];
 
-    // Fallback: if /manga/{slug} only exposed 0-2 links (e.g. "latest" / "start reading"),
-    // fetch one /read/{slug}/{chapterSlug} page whose MangaReader payload carries ALL chapters.
-    if (results.length < 3) {
+    // 1. Try the manga detail page first.
+    try {
+      const detailHtml = await request("/manga/" + encodeURIComponent(slug));
+      results = await extractChaptersFromPage(detailHtml, slug);
+    } catch (_) {}
+
+    // 2. Verified fallback: homepage "/" embeds full manga.chapters arrays in __next_f.
+    if (!results.length) {
+      try {
+        const homeHtml = await request("/");
+        const homeFlight = extractNextFlight(homeHtml);
+        const homeManga = extractMangaObject(homeFlight, slug);
+        if (homeManga && Array.isArray(homeManga.chapters) && homeManga.chapters.length) {
+          results = buildChapterList(slug, homeManga.chapters);
+        }
+      } catch (_) {}
+    }
+
+    // 3. Final fallback: reader page carries the full chapters array inside MangaReader props.
+    if (results.length < 2) {
       const probeSlugs = [];
       if (results.length) {
         const parsed = parseChapterId(results[0].id);
@@ -673,12 +702,12 @@ const plugin = {
       return chapter.pages
         .map((pagePath) => {
           const signed = signedByPath.get(mediaBasePath(pagePath));
-          return toImgProxyUrl(signed || pagePath, 1400);
+          return toImgProxyUrl(signed || pagePath, 1400, 85);
         })
         .filter(Boolean);
     }
 
-    if (ordered.length) return ordered.map((u) => toImgProxyUrl(u, 1400)).filter(Boolean);
+    if (ordered.length) return ordered.map((u) => toImgProxyUrl(u, 1400, 85)).filter(Boolean);
 
     const doc = await harbor.parseHtml(html);
     const fallback = [];
@@ -686,7 +715,7 @@ const plugin = {
     for (const img of doc.querySelectorAll("img")) {
       const raw = img.attr("src") || img.attr("data-src") || "";
       if (!raw.includes("/api/media/chapters/") && !raw.includes("/api/img?")) continue;
-      const url = toImgProxyUrl(raw, 1400);
+      const url = toImgProxyUrl(raw, 1400, 85);
       if (url && !seen.has(url)) {
         seen.add(url);
         fallback.push(url);
