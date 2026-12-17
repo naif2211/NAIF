@@ -6,7 +6,7 @@
     {
       "id": "onma",
       "name": "مانجا اون لاين",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://onma.me/favicon.ico",
@@ -15,7 +15,7 @@
     {
       "id": "mangalik",
       "name": "مانجا ليك",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://mangalik.net/favicon.ico",
@@ -24,7 +24,7 @@
     {
       "id": "stellarsaber",
       "name": "StellarSaber",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://stellarsaber.pro/favicon.ico",
@@ -33,7 +33,7 @@
     {
       "id": "mangatime",
       "name": "MangaTime",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://mangatime.org/favicon.ico",
@@ -42,7 +42,7 @@
     {
       "id": "areamanga",
       "name": "أريا مانجا",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://ar.kenmanga.com/favicon.ico",
@@ -51,7 +51,7 @@
     {
       "id": "mangadar",
       "name": "MangaDar",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://mangadar.com/favicon.ico",
@@ -60,7 +60,7 @@
     {
       "id": "olympustaff",
       "name": "Team X",
-      "version": "1.0.5",
+      "version": "1.0.6",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://olympustaff.com/images/TeamX.png",
@@ -69,11 +69,20 @@
     {
       "id": "hijala",
       "name": "Hijala",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "lang": "ar",
       "nsfw": false,
       "icon": "https://hijala.com/wp-content/uploads/2024/10/cropped-hijala-32x32.png",
       "entry": "hijala.plugin.js"
+    },
+    {
+      "id": "eshadow",
+      "name": "ESHADOW",
+      "version": "1.0.0",
+      "lang": "ar",
+      "nsfw": false,
+      "icon": "https://shadowss.net/eshadow-logo.jpg",
+      "entry": "eshadow.plugin.js"
     }
   ]
 }
