@@ -74,7 +74,7 @@
       "nsfw": false,
       "icon": "https://shadowss.net/eshadow-logo.jpg",
       "entry": "eshadow.plugin.js"
-    }
+   },
     {
   "id": "azorafly",
   "name": "AzoraFly",
