@@ -1,11 +1,16 @@
-// 3asq (مانجا العاشق) - Harbor Plugin v1.0.0
+// 3asq (مانجا العاشق) - Harbor Plugin v1.0.1
 
 const BASE = "https://3asq.online";
 const PER_PAGE = 21;
 
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 const HEADERS = {
+  "User-Agent": BROWSER_UA,
   Referer: BASE + "/",
-  Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
 };
 
 function delay(ms) {
@@ -45,10 +50,10 @@ function extractImg(img) {
     img.attr("data-full-url") ||
     img.attr("src") ||
     "";
-  const cleaned = raw.trim();
+  const cleaned = String(raw).trim();
   if (cleaned && !cleaned.startsWith("data:")) return abs(cleaned);
 
-  const srcset = (img.attr("data-srcset") || img.attr("srcset") || "").trim();
+  const srcset = String(img.attr("data-srcset") || img.attr("srcset") || "").trim();
   if (srcset) {
     const first = srcset.split(",")[0].trim().split(/\s+/)[0];
     if (first) return abs(first);
@@ -68,14 +73,14 @@ async function httpReq(url, opts, retries) {
       const status = res ? res.status : 0;
       lastErr = new Error("HTTP " + status + " for " + url);
       if ((status === 429 || status === 502 || status === 503 || status === 504) && attempt < maxAttempts) {
-        await delay(500 * attempt);
+        await delay(600 * attempt);
         continue;
       }
       throw lastErr;
     } catch (err) {
       lastErr = err;
       if (attempt < maxAttempts) {
-        await delay(500 * attempt);
+        await delay(600 * attempt);
         continue;
       }
     }
@@ -106,6 +111,16 @@ function cleanSlugInput(id) {
     .split("/")[0];
 }
 
+function findMangaLink(container) {
+  if (!container) return null;
+  const links = container.querySelectorAll("a");
+  for (let i = 0; i < links.length; i++) {
+    const href = links[i].attr("href") || "";
+    if (href.indexOf("/manga/") !== -1) return links[i];
+  }
+  return null;
+}
+
 function normalizeStatus(raw) {
   const s = String(raw || "").toLowerCase();
   if (s.includes("ongoing") || s.includes("مستمر")) return "Ongoing";
@@ -124,27 +139,28 @@ function parseChapterNum(text, slug) {
 }
 
 function parseArchiveCards(doc) {
-  const cards = doc.querySelectorAll("#loop-content .page-item-detail, .page-content-listing .page-item-detail");
+  const cards = doc.querySelectorAll(".page-item-detail");
   const out = [];
   const seen = {};
 
   for (let i = 0; i < cards.length; i++) {
     const card = cards[i];
-    // نتجنب روابط شارات الفرق (مثل twitter/discord) باختيار رابط يحتوي على /manga/ فقط
-    const link =
-      card.querySelector('.item-thumb a[href*="/manga/"]') ||
-      card.querySelector('.post-title a[href*="/manga/"]');
-    if (!link) continue;
+    const thumbBox = card.querySelector(".item-thumb");
+    const titleBox = card.querySelector(".post-title");
 
-    const slug = slugFromHref(link.attr("href"));
+    const thumbLink = findMangaLink(thumbBox);
+    const titleLink = findMangaLink(titleBox);
+    const mainLink = thumbLink || titleLink;
+    if (!mainLink) continue;
+
+    const slug = slugFromHref(mainLink.attr("href"));
     if (!slug || seen[slug]) continue;
     seen[slug] = true;
 
-    const titleLink = card.querySelector('.post-title a[href*="/manga/"]');
-    const img = card.querySelector(".item-thumb img");
+    const img = thumbBox ? thumbBox.querySelector("img") : card.querySelector("img");
     const title = decodeEntities(
       (titleLink && titleLink.text()) ||
-        link.attr("title") ||
+        mainLink.attr("title") ||
         (img && img.attr("alt")) ||
         slug
     )
@@ -167,20 +183,22 @@ function parseSearchCards(doc) {
 
   for (let i = 0; i < cards.length; i++) {
     const card = cards[i];
-    const link =
-      card.querySelector('.tab-thumb a[href*="/manga/"]') ||
-      card.querySelector('.post-title a[href*="/manga/"]');
-    if (!link) continue;
+    const thumbBox = card.querySelector(".tab-thumb");
+    const titleBox = card.querySelector(".post-title");
 
-    const slug = slugFromHref(link.attr("href"));
+    const thumbLink = findMangaLink(thumbBox);
+    const titleLink = findMangaLink(titleBox);
+    const mainLink = thumbLink || titleLink;
+    if (!mainLink) continue;
+
+    const slug = slugFromHref(mainLink.attr("href"));
     if (!slug || seen[slug]) continue;
     seen[slug] = true;
 
-    const titleLink = card.querySelector('.post-title a[href*="/manga/"]');
-    const img = card.querySelector(".tab-thumb img");
+    const img = thumbBox ? thumbBox.querySelector("img") : card.querySelector("img");
     const title = decodeEntities(
       (titleLink && titleLink.text()) ||
-        link.attr("title") ||
+        mainLink.attr("title") ||
         (img && img.attr("alt")) ||
         slug
     )
@@ -215,14 +233,14 @@ function fetchMangaPage(slug) {
   return cachedPromise;
 }
 
-function parseChaptersFromDoc(doc, seriesSlug) {
+function parseChaptersFromDoc(doc) {
   const items = doc.querySelectorAll("li.wp-manga-chapter");
   const out = [];
   const seen = {};
 
   for (let i = 0; i < items.length; i++) {
     const li = items[i];
-    const a = li.querySelector('a[href*="/manga/"]') || li.querySelector("a");
+    const a = findMangaLink(li) || li.querySelector("a");
     if (!a) continue;
 
     const href = (a.attr("href") || "").trim();
@@ -242,10 +260,10 @@ function parseChaptersFromDoc(doc, seriesSlug) {
 
     const rawLabel = decodeEntities(a.text() || "").replace(/\s+/g, " ").trim();
     const num = parseChapterNum(rawLabel, chSlug);
-    const dateEl = li.querySelector(".chapter-release-date i, .chapter-release-date a, .chapter-release-date");
+    const dateBox = li.querySelector(".chapter-release-date");
+    const dateEl = dateBox ? dateBox.querySelector("i") || dateBox.querySelector("a") || dateBox : null;
     const dateText = dateEl ? decodeEntities(dateEl.text() || "").trim() : undefined;
 
-    // نفصل العنوان الإضافي إن وجد مثل "1202 - عنوان الفصل"
     let title;
     const dash = /\s[-–:]\s+(.+)$/.exec(rawLabel);
     if (dash && dash[1]) {
@@ -273,32 +291,29 @@ const plugin = {
 
   async popular(offset, tagId) {
     const page = Math.floor((offset || 0) / PER_PAGE) + 1;
-    let url;
 
     if (tagId) {
-      url =
+      const url =
         page > 1
           ? BASE + "/manga-genre/" + encodeURIComponent(tagId) + "/page/" + page + "/?m_orderby=latest"
           : BASE + "/manga-genre/" + encodeURIComponent(tagId) + "/?m_orderby=latest";
-    } else {
-      url = page > 1 ? BASE + "/page/" + page + "/" : BASE + "/";
+      const html = await getHtml(url);
+      return parseArchiveCards(harbor.parseHtml(html));
     }
 
-    const html = await getHtml(url);
-    const doc = harbor.parseHtml(html);
-    const items = parseArchiveCards(doc);
-    if (items.length > 0) return items;
+    try {
+      const url = page > 1 ? BASE + "/page/" + page + "/" : BASE + "/";
+      const html = await getHtml(url);
+      const items = parseArchiveCards(harbor.parseHtml(html));
+      if (items.length > 0) return items;
+    } catch (e) {}
 
-    // بديل من أرشيف /manga/ إن لم توجد عناصر
-    if (!tagId) {
-      const altUrl =
-        page > 1
-          ? BASE + "/manga/page/" + page + "/?m_orderby=latest"
-          : BASE + "/manga/?m_orderby=latest";
-      const altHtml = await getHtml(altUrl);
-      return parseArchiveCards(harbor.parseHtml(altHtml));
-    }
-    return [];
+    const altUrl =
+      page > 1
+        ? BASE + "/manga/page/" + page + "/?m_orderby=latest"
+        : BASE + "/manga/?m_orderby=latest";
+    const altHtml = await getHtml(altUrl);
+    return parseArchiveCards(harbor.parseHtml(altHtml));
   },
 
   async search(query, offset, tagId) {
@@ -308,12 +323,7 @@ const plugin = {
     const page = Math.floor((offset || 0) / 12) + 1;
     const baseSearch = page > 1 ? BASE + "/page/" + page + "/" : BASE + "/";
     const genreParam = tagId ? "&genre[]=" + encodeURIComponent(tagId) : "";
-    const url =
-      baseSearch +
-      "?s=" +
-      encodeURIComponent(q) +
-      "&post_type=wp-manga" +
-      genreParam;
+    const url = baseSearch + "?s=" + encodeURIComponent(q) + "&post_type=wp-manga" + genreParam;
 
     const html = await getHtml(url);
     const doc = harbor.parseHtml(html);
@@ -327,7 +337,6 @@ const plugin = {
     const html = await fetchMangaPage(slug);
     const doc = harbor.parseHtml(html);
 
-    // العنوان مع إزالة نص الشارة (مثل 3asq) إن وُجدت داخل h1
     let title = "";
     const h1 = doc.querySelector(".post-title h1") || doc.querySelector("h1");
     if (h1) {
@@ -342,10 +351,8 @@ const plugin = {
     }
 
     const cover = extractImg(doc.querySelector(".summary_image img"));
-
-    const descEl =
-      doc.querySelector(".description-summary .summary__content") ||
-      doc.querySelector(".summary__content");
+    const descBox = doc.querySelector(".description-summary") || doc;
+    const descEl = descBox.querySelector(".summary__content");
     const description = descEl
       ? decodeEntities(descEl.text() || "").replace(/\s+/g, " ").trim() || undefined
       : undefined;
@@ -356,10 +363,10 @@ const plugin = {
 
     const metaItems = doc.querySelectorAll(".post-content_item");
     for (let i = 0; i < metaItems.length; i++) {
-      const heading = (metaItems[i].querySelector(".summary-heading")?.text() || "").trim();
-      const content = decodeEntities(metaItems[i].querySelector(".summary-content")?.text() || "")
-        .replace(/\s+/g, " ")
-        .trim();
+      const hEl = metaItems[i].querySelector(".summary-heading");
+      const cEl = metaItems[i].querySelector(".summary-content");
+      const heading = hEl ? String(hEl.text() || "").trim() : "";
+      const content = cEl ? decodeEntities(cEl.text() || "").replace(/\s+/g, " ").trim() : "";
       if (!content) continue;
 
       if (/بديل|Alternative/i.test(heading)) altTitle = content;
@@ -389,11 +396,11 @@ const plugin = {
     const html = await fetchMangaPage(slug);
     const doc = harbor.parseHtml(html);
 
-    // 1. الفصول المضمّنة مباشرة في صفحة العمل
-    const inlineChapters = parseChaptersFromDoc(doc, slug);
+    // 1. الفصول المضمّنة مباشرة في الصفحة
+    const inlineChapters = parseChaptersFromDoc(doc);
     if (inlineChapters.length > 0) return inlineChapters;
 
-    // 2. بديل Madara AJAX القياسي: POST /manga/{slug}/ajax/chapters/
+    // 2. Madara AJAX القياسي: POST /manga/{slug}/ajax/chapters/
     try {
       const ajaxHtml = await httpReq(
         BASE + "/manga/" + encodeURIComponent(slug) + "/ajax/chapters/",
@@ -401,13 +408,14 @@ const plugin = {
           method: "POST",
           responseType: "text",
           headers: {
+            "User-Agent": BROWSER_UA,
             Referer: BASE + "/manga/" + encodeURIComponent(slug) + "/",
             "X-Requested-With": "XMLHttpRequest",
           },
         },
         2
       );
-      const ajaxChapters = parseChaptersFromDoc(harbor.parseHtml(ajaxHtml), slug);
+      const ajaxChapters = parseChaptersFromDoc(harbor.parseHtml(ajaxHtml));
       if (ajaxChapters.length > 0) return ajaxChapters;
     } catch (e) {}
 
@@ -425,6 +433,7 @@ const plugin = {
             method: "POST",
             responseType: "text",
             headers: {
+              "User-Agent": BROWSER_UA,
               Referer: BASE + "/manga/" + encodeURIComponent(slug) + "/",
               "Content-Type": "application/x-www-form-urlencoded",
               "X-Requested-With": "XMLHttpRequest",
@@ -433,7 +442,7 @@ const plugin = {
           },
           2
         );
-        return parseChaptersFromDoc(harbor.parseHtml(ajaxHtml2), slug);
+        return parseChaptersFromDoc(harbor.parseHtml(ajaxHtml2));
       } catch (e) {}
     }
 
@@ -453,9 +462,8 @@ const plugin = {
     const html = await getHtml(url);
     const doc = harbor.parseHtml(html);
 
-    const imgs = doc.querySelectorAll(
-      ".reading-content .page-break img, .reading-content img.wp-manga-chapter-img, .reading-content img"
-    );
+    const container = doc.querySelector(".reading-content");
+    const imgs = container ? container.querySelectorAll("img") : [];
 
     const urls = [];
     const seen = {};
@@ -466,38 +474,41 @@ const plugin = {
         urls.push(src);
       }
     }
+    if (urls.length > 0) return urls;
+
+    // بديل Regex لروابط صور الفصول المخزنة في WP-manga
+    const re = /https?:\/\/[^"'\s<>]+\/wp-content\/uploads\/WP-manga\/data\/[^"'\s<>]+\.(?:jpe?g|png|webp)/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const u = abs(m[0]);
+      if (u && !seen[u]) {
+        seen[u] = true;
+        urls.push(u);
+      }
+    }
     return urls;
   },
 
   async tags() {
     try {
-      const html = await getHtml(BASE + "/?s=&post_type=wp-manga");
+      const html = await getHtml(BASE + "/manga/");
       const doc = harbor.parseHtml(html);
-      const inputs = doc.querySelectorAll('input[name="genre[]"]');
+      const links = doc.querySelectorAll("a");
       const out = [];
       const seen = {};
 
-      for (let i = 0; i < inputs.length; i++) {
-        const val = (inputs[i].attr("value") || "").trim();
-        const inputId = inputs[i].attr("id");
-        const label = inputId ? doc.querySelector('label[for="' + inputId + '"]') : null;
-        const name = label ? decodeEntities(label.text() || "").trim() : val;
-        if (val && name && !seen[val]) {
-          seen[val] = true;
-          out.push({ id: val, name: name, group: "التصنيف" });
-        }
-      }
-      if (out.length > 0) return out;
-
-      // بديل من روابط التصنيفات
-      const links = doc.querySelectorAll('a[href*="/manga-genre/"]');
       for (let i = 0; i < links.length; i++) {
         const href = links[i].attr("href") || "";
         const m = /\/manga-genre\/([^/?#]+)/i.exec(href);
-        const name = decodeEntities(links[i].text() || "").replace(/\(\d+\)/, "").trim();
-        if (m && name && !seen[m[1]]) {
-          seen[m[1]] = true;
-          out.push({ id: decodeURIComponent(m[1]), name: name, group: "التصنيف" });
+        if (!m) continue;
+        let slug = m[1];
+        try {
+          slug = decodeURIComponent(slug);
+        } catch (e) {}
+        const name = decodeEntities(links[i].text() || "").replace(/\(\d+\)/g, "").trim();
+        if (slug && name && !seen[slug]) {
+          seen[slug] = true;
+          out.push({ id: slug, name: name, group: "التصنيف" });
         }
       }
       return out;
