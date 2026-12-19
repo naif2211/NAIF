@@ -1,240 +1,275 @@
-/**
- * AzoraFly Plugin
- * تحقّق من قسم CONFIG في الأعلى ومطابقة طريقة التصدير (module.exports / export default)
- * مع أحد الملفات الشغالة حالياً في مستودعك naif2211/NAIF.
- */
+// AzoraFly (ازورا مانجا) - Harbor Plugin
 
-const CONFIG = {
-  id: "azorafly",
-  name: "AzoraFly",
-  baseUrl: "https://azorafly.com",
-  apiUrl: "https://api.azorafly.com",
-  lang: "ar",
-  version: "1.0.0",
+const BASE = "https://azorafly.com";
+const API = "https://api.azorafly.com";
+const STORAGE = "https://storage.azorafly.com";
+const PER_PAGE = 24;
 
-  // عدّل المسارات هنا فقط إذا اختلفت في تبويب Network بالمتصفح
-  endpoints: {
-    popular: "/api/query?page={page}&perPage=24&orderBy=totalViews&orderDirection=desc",
-    latest: "/api/query?page={page}&perPage=24&orderBy=updatedAt&orderDirection=desc",
-    search: "/api/query?page={page}&perPage=24&searchTerm={query}",
-    detail: "/api/post?postSlug={slug}",
-    chapters: "/api/chapters?postId={id}&skip=0&take=9999&order=desc",
-    pages: "/api/chapter?chapterId={chapterId}",
-  },
-
-  headers: {
-    "User-Agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    Referer: "https://azorafly.com/",
-    Origin: "https://azorafly.com",
-    Accept: "application/json, text/plain, */*",
-  },
+const API_HEADERS = {
+  Referer: BASE + "/",
+  Origin: BASE,
+  Accept: "application/json, text/plain, */*",
 };
 
-// دالة انتظار بسيطة لإعادة المحاولة
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const HTML_HEADERS = {
+  Referer: BASE + "/",
+  Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+};
 
-// دالة جلب بيانات مع إعادة محاولة تلقائية لأخطاء Cloudflare / السيرفر (502, 503, 504, 429)
-async function fetchJsonWithRetry(url, retries = 3, delayMs = 800) {
-  let lastError;
+function delay(ms) {
+  if (typeof setTimeout !== "function") return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-  for (let attempt = 1; attempt <= retries; attempt++) {
+// تحويل الروابط النسبية وفك وسيط i0-i3.wp.com إلى رابط storage.azorafly.com المباشر
+function abs(url) {
+  if (!url) return undefined;
+  let u = String(url).trim();
+  if (!u) return undefined;
+
+  const photon = /^https?:\/\/i[0-3]\.wp\.com\/([^?#]+)/i.exec(u);
+  if (photon) u = "https://" + photon[1];
+
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.startsWith("//")) return "https:" + u;
+  if (u.startsWith("/public/")) return STORAGE + u;
+  if (u.startsWith("public/")) return STORAGE + "/" + u;
+  if (u.startsWith("/")) return BASE + u;
+  return BASE + "/" + u;
+}
+
+// طلب HTTP عبر harbor.http مع إعادة محاولة تلقائية لأخطاء 502/503/504/429
+async function httpText(url, headers, retries) {
+  const maxAttempts = retries || 3;
+  let lastErr;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await fetch(url, {
-        method: "GET",
-        headers: CONFIG.headers,
+      const res = await harbor.http(url, {
+        responseType: "text",
+        headers: headers || HTML_HEADERS,
       });
 
-      if ([429, 502, 503, 504].includes(response.status) && attempt < retries) {
-        await sleep(delayMs * attempt);
+      if (res && res.ok) return res.body || "";
+
+      const status = res ? res.status : 0;
+      lastErr = new Error("HTTP " + status + " for " + url);
+
+      if ((status === 429 || status === 502 || status === 503 || status === 504) && attempt < maxAttempts) {
+        await delay(600 * attempt);
         continue;
       }
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} on ${url}`);
-      }
-
-      return await response.json();
+      throw lastErr;
     } catch (err) {
-      lastError = err;
-      if (attempt < retries) {
-        await sleep(delayMs * attempt);
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        await delay(600 * attempt);
+        continue;
       }
     }
   }
-
-  throw lastError || new Error(`Failed to fetch: ${url}`);
+  throw lastErr || new Error("Request failed: " + url);
 }
 
-// تحويل الروابط النسبية للصور إلى روابط كاملة
-function normalizeImageUrl(url) {
-  if (!url) return "";
-  if (url.startsWith("http://") || url.startsWith("https://")) return url;
-  if (url.startsWith("//")) return `https:${url}`;
-  return `${CONFIG.baseUrl}${url.startsWith("/") ? "" : "/"}${url}`;
+async function httpJson(url) {
+  const text = await httpText(url, API_HEADERS, 3);
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
 }
 
-// استخراج قائمة الأعمال بشكل مرن حسب هيكل الاستجابة
-function extractSeriesList(payload) {
+function cleanHtml(str) {
+  if (!str) return undefined;
+  const cleaned = String(str)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned || undefined;
+}
+
+function normalizeStatus(raw) {
+  const s = String(raw || "").toLowerCase();
+  if (s.includes("ongoing") || s.includes("مستمر")) return "Ongoing";
+  if (s.includes("completed") || s.includes("مكتمل")) return "Completed";
+  if (s.includes("hiatus") || s.includes("متوقف")) return "Hiatus";
+  if (s.includes("drop") || s.includes("cancel") || s.includes("ملغي")) return "Cancelled";
+  if (s.includes("coming") || s.includes("قريبا")) return "Upcoming";
+  return raw ? String(raw) : undefined;
+}
+
+function mapPostsToSummaries(payload) {
   const list =
-    payload?.posts ||
-    payload?.data?.posts ||
-    payload?.data ||
-    payload?.results ||
+    (payload && payload.posts) ||
+    (payload && payload.data && payload.data.posts) ||
+    (payload && payload.data) ||
     (Array.isArray(payload) ? payload : []);
 
-  return list
-    .map((item) => {
-      const slug = item.slug || item.postSlug || String(item.id || "");
-      return {
-        id: slug,
-        slug,
-        title: (item.postTitle || item.title || item.name || "").trim(),
-        cover: normalizeImageUrl(
-          item.featuredImage || item.cover || item.thumbnail || item.image
-        ),
-        url: `${CONFIG.baseUrl}/series/${slug}`,
-      };
-    })
-    .filter((item) => item.id && item.title);
-}
+  const out = [];
+  const seen = {};
 
-// تحويل حالة العمل لنص موحّد
-function normalizeStatus(rawStatus) {
-  const value = String(rawStatus || "").toLowerCase();
-  if (value.includes("ongoing") || value.includes("مستمر")) return "Ongoing";
-  if (value.includes("completed") || value.includes("مكتمل")) return "Completed";
-  if (value.includes("hiatus") || value.includes("متوقف")) return "Hiatus";
-  if (value.includes("dropped") || value.includes("cancelled")) return "Cancelled";
-  return "Unknown";
-}
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item) continue;
+    const slug = String(item.slug || item.postSlug || item.id || "").trim();
+    const title = String(item.postTitle || item.title || item.name || "").trim();
+    if (!slug || !title || seen[slug]) continue;
+    seen[slug] = true;
 
-// استخراج رقم الفصل (يدعم الفصول العشرية مثل 61.5)
-function parseChapterNumber(chapter) {
-  if (chapter.number !== undefined && chapter.number !== null) {
-    const num = Number(chapter.number);
-    if (!Number.isNaN(num)) return num;
-  }
-  const text = String(chapter.slug || chapter.title || "");
-  const match = text.match(/(\d+(?:\.\d+)?)/);
-  return match ? parseFloat(match[1]) : 0;
-}
-
-const AzoraFlyPlugin = {
-  id: CONFIG.id,
-  name: CONFIG.name,
-  version: CONFIG.version,
-  lang: CONFIG.lang,
-  baseUrl: CONFIG.baseUrl,
-
-  // 1. الأعمال الشائعة
-  async popular(page = 1) {
-    const path = CONFIG.endpoints.popular.replace("{page}", String(page));
-    const data = await fetchJsonWithRetry(`${CONFIG.apiUrl}${path}`);
-    return extractSeriesList(data);
-  },
-
-  // (اختياري) آخر التحديثات
-  async latest(page = 1) {
-    const path = CONFIG.endpoints.latest.replace("{page}", String(page));
-    const data = await fetchJsonWithRetry(`${CONFIG.apiUrl}${path}`);
-    return extractSeriesList(data);
-  },
-
-  // 2. البحث
-  async search(query, page = 1) {
-    const path = CONFIG.endpoints.search
-      .replace("{page}", String(page))
-      .replace("{query}", encodeURIComponent(query || ""));
-    const data = await fetchJsonWithRetry(`${CONFIG.apiUrl}${path}`);
-    return extractSeriesList(data);
-  },
-
-  // 3. تفاصيل العمل
-  async detail(seriesIdOrUrl) {
-    const slug = String(seriesIdOrUrl)
-      .replace(/^https?:\/\/[^/]+\/series\//i, "")
-      .replace(/\/+$/, "");
-
-    const path = CONFIG.endpoints.detail.replace("{slug}", encodeURIComponent(slug));
-    const payload = await fetchJsonWithRetry(`${CONFIG.apiUrl}${path}`);
-    const post = payload?.post || payload?.data || payload || {};
-
-    const genres = Array.isArray(post.genres)
-      ? post.genres.map((g) => (typeof g === "string" ? g : g.name)).filter(Boolean)
-      : [];
-
-    return {
-      id: String(post.id || slug),
-      slug: post.slug || slug,
-      title: (post.postTitle || post.title || "").trim(),
-      cover: normalizeImageUrl(post.featuredImage || post.cover || post.image),
-      description: String(post.postContent || post.description || post.summary || "")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/\s+/g, " ")
-        .trim(),
-      author: post.author || "",
-      artist: post.artist || "",
-      status: normalizeStatus(post.seriesStatus || post.status),
-      genres,
-      url: `${CONFIG.baseUrl}/series/${post.slug || slug}`,
-    };
-  },
-
-  // 4. قائمة الفصول
-  async chapters(seriesIdOrUrl) {
-    const detailData = await this.detail(seriesIdOrUrl);
-    const path = CONFIG.endpoints.chapters.replace(
-      "{id}",
-      encodeURIComponent(detailData.id)
-    );
-    const payload = await fetchJsonWithRetry(`${CONFIG.apiUrl}${path}`);
-
-    const rawChapters =
-      payload?.post?.chapters ||
-      payload?.chapters ||
-      payload?.data ||
-      (Array.isArray(payload) ? payload : []);
-
-    return rawChapters.map((ch) => {
-      const number = parseChapterNumber(ch);
-      const isLocked = Boolean(ch.isLocked || (ch.price && Number(ch.price) > 0));
-      const baseTitle = ch.title ? `الفصل ${number} - ${ch.title}` : `الفصل ${number}`;
-
-      return {
-        id: String(ch.id || ch.slug),
-        slug: ch.slug || String(ch.id),
-        number,
-        title: isLocked ? `🔒 ${baseTitle}` : baseTitle,
-        date: ch.createdAt || ch.updatedAt || ch.date || "",
-        isLocked,
-        url: `${CONFIG.baseUrl}/series/${detailData.slug}/${ch.slug || ch.id}`,
-      };
+    out.push({
+      id: slug,
+      title: title,
+      cover: abs(item.featuredImage || item.cover || item.thumbnail || item.image),
     });
-  },
-
-  // 5. صور صفحات الفصل
-  async pageUrls(chapterIdOrUrl) {
-    const chapterId = String(chapterIdOrUrl).split("/").filter(Boolean).pop();
-    const path = CONFIG.endpoints.pages.replace(
-      "{chapterId}",
-      encodeURIComponent(chapterId)
-    );
-    const payload = await fetchJsonWithRetry(`${CONFIG.apiUrl}${path}`);
-
-    const chapter = payload?.chapter || payload?.data || payload || {};
-    const rawImages = chapter.images || chapter.pages || [];
-
-    return rawImages
-      .map((img) => {
-        if (typeof img === "string") return normalizeImageUrl(img);
-        return normalizeImageUrl(img?.url || img?.image || img?.src || "");
-      })
-      .filter(Boolean);
-  },
-};
-
-// دعم التصدير بصيغة CommonJS و Global (عدّل السطرين حسب طريقة مصادرك الأخرى)
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = AzoraFlyPlugin;
+  }
+  return out;
 }
+
+// خطة بديلة: سحب قائمة الأعمال من HTML إذا فشل الـ API
+function scrapeSummariesFromHtml(html) {
+  const doc = harbor.parseHtml(html);
+  const links = doc.querySelectorAll('a[href*="/series/"]');
+  const out = [];
+  const seen = {};
+
+  for (let i = 0; i < links.length; i++) {
+    const a = links[i];
+    const href = a.attr("href") || "";
+    const m = /\/series\/([^/?#]+)\/?$/i.exec(href);
+    if (!m) continue;
+
+    const slug = decodeURIComponent(m[1]);
+    if (seen[slug]) continue;
+
+    const img = a.querySelector("img");
+    const title = (a.attr("title") || (img && img.attr("alt")) || a.text() || "").trim();
+    const cover = img ? abs(img.attr("data-src") || img.attr("src")) : undefined;
+
+    if (!title || !cover) continue;
+    seen[slug] = true;
+    out.push({ id: slug, title: title, cover: cover });
+  }
+  return out;
+}
+
+async function querySeries(params) {
+  const qs = [];
+  for (const key in params) {
+    if (params[key] !== undefined && params[key] !== null && params[key] !== "") {
+      qs.push(encodeURIComponent(key) + "=" + encodeURIComponent(String(params[key])));
+    }
+  }
+  const url = API + "/api/query?" + qs.join("&");
+
+  try {
+    const data = await httpJson(url);
+    const items = mapPostsToSummaries(data);
+    if (items.length > 0) return items;
+  } catch (e) {
+    // ننتقل للبديل عبر HTML
+  }
+
+  // بديل عبر صفحات الموقع (SSR)
+  const fallbackUrl = params.searchTerm
+    ? BASE + "/series?searchTerm=" + encodeURIComponent(params.searchTerm) + "&page=" + (params.page || 1)
+    : BASE + (params.page && params.page > 1 ? "/series?page=" + params.page : "/");
+
+  const html = await httpText(fallbackUrl, HTML_HEADERS, 2);
+  return scrapeSummariesFromHtml(html);
+}
+
+async function fetchPost(slug) {
+  const cleanSlug = String(slug)
+    .replace(/^https?:\/\/[^/]+\/series\//i, "")
+    .replace(/^\/+|\/+$/g, "");
+
+  const data = await httpJson(API + "/api/post?postSlug=" + encodeURIComponent(cleanSlug));
+  return (data && (data.post || data.data)) || data || null;
+}
+
+function parseChapterNumber(ch) {
+  if (ch.number !== undefined && ch.number !== null && ch.number !== "") {
+    return String(ch.number);
+  }
+  if (ch.chapterNumber !== undefined && ch.chapterNumber !== null && ch.chapterNumber !== "") {
+    return String(ch.chapterNumber);
+  }
+  const src = String(ch.slug || ch.title || "");
+  const m = /(\d+(?:\.\d+)?)/.exec(src);
+  return m ? m[1] : null;
+}
+
+function extractImagesFromPayload(payload) {
+  if (!payload) return [];
+  const ch = payload.chapter || payload.data || payload;
+  let imgs = ch.images || ch.pages || (Array.isArray(ch) ? ch : []);
+  if (!Array.isArray(imgs) || imgs.length === 0) return [];
+
+  // ترتيب الصور حسب order إن وجد
+  const sorted = imgs.slice().sort((a, b) => {
+    const oa = a && typeof a === "object" && a.order !== undefined ? Number(a.order) : 0;
+    const ob = b && typeof b === "object" && b.order !== undefined ? Number(b.order) : 0;
+    return oa - ob;
+  });
+
+  const urls = [];
+  const seen = {};
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    const raw = typeof item === "string" ? item : item && (item.url || item.image || item.src);
+    const full = abs(raw);
+    if (full && !seen[full]) {
+      seen[full] = true;
+      urls.push(full);
+    }
+  }
+  return urls;
+}
+
+function extractImagesFromChapterHtml(html) {
+  const urls = [];
+  const seen = {};
+  const isIgnored = (u) =>
+    /nocover|favicon|logo|avatar|banner|discord|icon/i.test(u);
+
+  const add = (raw) => {
+    const full = abs(raw);
+    if (!full || seen[full] || isIgnored(full)) return;
+    seen[full] = true;
+    urls.push(full);
+  };
+
+  // 1. البحث عن مصفوفة images داخل سكربتات الصفحة
+  const arrMatch = /"images"\s*:\s*\[([\s\S]*?)\]/.exec(html);
+  if (arrMatch) {
+    const matches = arrMatch[1].match(/https?:\/\/[^"'\\\s<>]+/g) || [];
+    for (let i = 0; i < matches.length; i++) add(matches[i]);
+  }
+  if (urls.length > 0) return urls;
+
+  // 2. سحب الصور من وسوم <img> في القارئ
+  const doc = harbor.parseHtml(html);
+  const imgs = doc.querySelectorAll("main img, article img, img");
+  for (let i = 0; i < imgs.length; i++) {
+    const raw = imgs[i].attr("data-src") || imgs[i].attr("src") || "";
+    if (/storage\.azorafly\.com|\/upload\//i.test(raw)) {
+      add(raw);
+    }
+  }
+  return urls;
+}
+
+const plugin = {
+  id: "azorafly",
+  name: "Az
