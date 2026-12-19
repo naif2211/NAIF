@@ -1,22 +1,7 @@
-// 3asq (مانجا العاشق) - Harbor Plugin v1.0.1
+// 3asq (مانجا العاشق) - Harbor Plugin v1.0.2
 
 const BASE = "https://3asq.online";
 const PER_PAGE = 21;
-
-const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-const HEADERS = {
-  "User-Agent": BROWSER_UA,
-  Referer: BASE + "/",
-  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-  "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
-};
-
-function delay(ms) {
-  if (typeof setTimeout !== "function") return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function decodeEntities(str) {
   if (!str) return "";
@@ -61,35 +46,12 @@ function extractImg(img) {
   return undefined;
 }
 
-async function httpReq(url, opts, retries) {
-  const maxAttempts = retries || 2;
-  let lastErr;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const res = await harbor.http(url, opts);
-      if (res && res.ok) return res.body || "";
-
-      const status = res ? res.status : 0;
-      lastErr = new Error("HTTP " + status + " for " + url);
-      if ((status === 429 || status === 502 || status === 503 || status === 504) && attempt < maxAttempts) {
-        await delay(600 * attempt);
-        continue;
-      }
-      throw lastErr;
-    } catch (err) {
-      lastErr = err;
-      if (attempt < maxAttempts) {
-        await delay(600 * attempt);
-        continue;
-      }
-    }
+async function getHtml(url) {
+  const res = await harbor.http(url, { responseType: "text" });
+  if (!res || !res.ok) {
+    throw new Error("HTTP " + (res ? res.status : 0) + " for " + url);
   }
-  throw lastErr || new Error("Request failed: " + url);
-}
-
-function getHtml(url) {
-  return httpReq(url, { responseType: "text", headers: HEADERS }, 2);
+  return res.body || "";
 }
 
 function slugFromHref(href) {
@@ -138,7 +100,8 @@ function parseChapterNum(text, slug) {
   return m2 ? m2[1].replace("-", ".") : null;
 }
 
-function parseArchiveCards(doc) {
+function parseArchiveCards(html) {
+  const doc = harbor.parseHtml(html);
   const cards = doc.querySelectorAll(".page-item-detail");
   const out = [];
   const seen = {};
@@ -173,10 +136,27 @@ function parseArchiveCards(doc) {
       cover: extractImg(img),
     });
   }
+
+  if (out.length > 0) return out;
+
+  // بديل عبر Regex في حال لم يرجع parseHtml عناصر
+  const re = /<a[^>]+href=["']https?:\/\/3asq\.online\/manga\/([^/"'#?]+)\/["'][^>]+title=["']([^"']+)["'][^>]*>[\s\S]{0,600}?<img[^>]+src=["']([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const slug = decodeURIComponent(m[1]);
+    if (seen[slug]) continue;
+    seen[slug] = true;
+    out.push({
+      id: slug,
+      title: decodeEntities(m[2]).trim(),
+      cover: abs(m[3]),
+    });
+  }
   return out;
 }
 
-function parseSearchCards(doc) {
+function parseSearchCards(html) {
+  const doc = harbor.parseHtml(html);
   const cards = doc.querySelectorAll(".c-tabs-item__content");
   const out = [];
   const seen = {};
@@ -214,7 +194,6 @@ function parseSearchCards(doc) {
   return out;
 }
 
-// كاش مؤقت لصفحة العمل لمشاركة نفس الطلب بين detail() و chapters()
 let cachedSlug = "";
 let cachedTime = 0;
 let cachedPromise = null;
@@ -266,11 +245,8 @@ function parseChaptersFromDoc(doc) {
 
     let title;
     const dash = /\s[-–:]\s+(.+)$/.exec(rawLabel);
-    if (dash && dash[1]) {
-      title = dash[1].trim();
-    } else if (!num && rawLabel) {
-      title = rawLabel;
-    }
+    if (dash && dash[1]) title = dash[1].trim();
+    else if (!num && rawLabel) title = rawLabel;
 
     out.push({
       id: chId,
@@ -298,22 +274,12 @@ const plugin = {
           ? BASE + "/manga-genre/" + encodeURIComponent(tagId) + "/page/" + page + "/?m_orderby=latest"
           : BASE + "/manga-genre/" + encodeURIComponent(tagId) + "/?m_orderby=latest";
       const html = await getHtml(url);
-      return parseArchiveCards(harbor.parseHtml(html));
+      return parseArchiveCards(html);
     }
 
-    try {
-      const url = page > 1 ? BASE + "/page/" + page + "/" : BASE + "/";
-      const html = await getHtml(url);
-      const items = parseArchiveCards(harbor.parseHtml(html));
-      if (items.length > 0) return items;
-    } catch (e) {}
-
-    const altUrl =
-      page > 1
-        ? BASE + "/manga/page/" + page + "/?m_orderby=latest"
-        : BASE + "/manga/?m_orderby=latest";
-    const altHtml = await getHtml(altUrl);
-    return parseArchiveCards(harbor.parseHtml(altHtml));
+    const url = page > 1 ? BASE + "/page/" + page + "/" : BASE + "/";
+    const html = await getHtml(url);
+    return parseArchiveCards(html);
   },
 
   async search(query, offset, tagId) {
@@ -326,10 +292,9 @@ const plugin = {
     const url = baseSearch + "?s=" + encodeURIComponent(q) + "&post_type=wp-manga" + genreParam;
 
     const html = await getHtml(url);
-    const doc = harbor.parseHtml(html);
-    const results = parseSearchCards(doc);
+    const results = parseSearchCards(html);
     if (results.length > 0) return results;
-    return parseArchiveCards(doc);
+    return parseArchiveCards(html);
   },
 
   async detail(id) {
@@ -396,55 +361,26 @@ const plugin = {
     const html = await fetchMangaPage(slug);
     const doc = harbor.parseHtml(html);
 
-    // 1. الفصول المضمّنة مباشرة في الصفحة
     const inlineChapters = parseChaptersFromDoc(doc);
     if (inlineChapters.length > 0) return inlineChapters;
 
-    // 2. Madara AJAX القياسي: POST /manga/{slug}/ajax/chapters/
     try {
-      const ajaxHtml = await httpReq(
+      const res = await harbor.http(
         BASE + "/manga/" + encodeURIComponent(slug) + "/ajax/chapters/",
         {
           method: "POST",
           responseType: "text",
           headers: {
-            "User-Agent": BROWSER_UA,
             Referer: BASE + "/manga/" + encodeURIComponent(slug) + "/",
             "X-Requested-With": "XMLHttpRequest",
           },
-        },
-        2
+        }
       );
-      const ajaxChapters = parseChaptersFromDoc(harbor.parseHtml(ajaxHtml));
-      if (ajaxChapters.length > 0) return ajaxChapters;
+      if (res && res.ok && res.body) {
+        const ajaxChapters = parseChaptersFromDoc(harbor.parseHtml(res.body));
+        if (ajaxChapters.length > 0) return ajaxChapters;
+      }
     } catch (e) {}
-
-    // 3. بديل wp-admin/admin-ajax.php عبر post_id
-    const postIdMatch =
-      /data-id=["'](\d+)["']/i.exec(html) ||
-      /postid-(\d+)/i.exec(html) ||
-      /"manga_id"\s*:\s*"?(\d+)"?/i.exec(html);
-
-    if (postIdMatch) {
-      try {
-        const ajaxHtml2 = await httpReq(
-          BASE + "/wp-admin/admin-ajax.php",
-          {
-            method: "POST",
-            responseType: "text",
-            headers: {
-              "User-Agent": BROWSER_UA,
-              Referer: BASE + "/manga/" + encodeURIComponent(slug) + "/",
-              "Content-Type": "application/x-www-form-urlencoded",
-              "X-Requested-With": "XMLHttpRequest",
-            },
-            body: "action=manga_get_chapters&manga=" + encodeURIComponent(postIdMatch[1]),
-          },
-          2
-        );
-        return parseChaptersFromDoc(harbor.parseHtml(ajaxHtml2));
-      } catch (e) {}
-    }
 
     return [];
   },
@@ -476,7 +412,6 @@ const plugin = {
     }
     if (urls.length > 0) return urls;
 
-    // بديل Regex لروابط صور الفصول المخزنة في WP-manga
     const re = /https?:\/\/[^"'\s<>]+\/wp-content\/uploads\/WP-manga\/data\/[^"'\s<>]+\.(?:jpe?g|png|webp)/gi;
     let m;
     while ((m = re.exec(html)) !== null) {
@@ -487,33 +422,5 @@ const plugin = {
       }
     }
     return urls;
-  },
-
-  async tags() {
-    try {
-      const html = await getHtml(BASE + "/manga/");
-      const doc = harbor.parseHtml(html);
-      const links = doc.querySelectorAll("a");
-      const out = [];
-      const seen = {};
-
-      for (let i = 0; i < links.length; i++) {
-        const href = links[i].attr("href") || "";
-        const m = /\/manga-genre\/([^/?#]+)/i.exec(href);
-        if (!m) continue;
-        let slug = m[1];
-        try {
-          slug = decodeURIComponent(slug);
-        } catch (e) {}
-        const name = decodeEntities(links[i].text() || "").replace(/\(\d+\)/g, "").trim();
-        if (slug && name && !seen[slug]) {
-          seen[slug] = true;
-          out.push({ id: slug, name: name, group: "التصنيف" });
-        }
-      }
-      return out;
-    } catch (e) {
-      return [];
-    }
   },
 };
