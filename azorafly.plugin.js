@@ -1,275 +1,256 @@
-// AzoraFly (ازورا مانجا) - Harbor Plugin
+// Harbor manga source plugin: Azora Manga (azorafly.com)
+//
+// Selectors & routes verified from site HTML:
+//   - popular:  /series?page=N (or / on page 1) & /series?genres=...
+//   - search:   /series?searchTerm={query}&page=N
+//   - detail:   /series/{slug} (itemprop + JSON-LD)
+//   - chapters: /series/{slug} -> section[data-series-tab-panel="chapters"] a
+//   - pages:    /series/{slug}/{chapter} -> img[data-reader-page-image="true"]
+//               with fallback to section[itemprop="articleBody"] meta[itemprop="image"]
 
 const BASE = "https://azorafly.com";
-const API = "https://api.azorafly.com";
-const STORAGE = "https://storage.azorafly.com";
-const PER_PAGE = 24;
 
-const API_HEADERS = {
-  Referer: BASE + "/",
-  Origin: BASE,
-  Accept: "application/json, text/plain, */*",
-};
-
-const HTML_HEADERS = {
-  Referer: BASE + "/",
-  Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
-};
-
-function delay(ms) {
-  if (typeof setTimeout !== "function") return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function getDoc(path) {
+  const res = await harbor.http(BASE + path, { responseType: "text" });
+  if (!res.ok) throw new Error("http " + res.status + " for " + path);
+  return harbor.parseHtml(res.body);
 }
 
-// تحويل الروابط النسبية وفك وسيط i0-i3.wp.com إلى رابط storage.azorafly.com المباشر
+// Unwrap i0-i3.wp.com Photon proxy URLs if present and normalize to absolute URL
 function abs(url) {
   if (!url) return undefined;
-  let u = String(url).trim();
-  if (!u) return undefined;
-
-  const photon = /^https?:\/\/i[0-3]\.wp\.com\/([^?#]+)/i.exec(u);
-  if (photon) u = "https://" + photon[1];
-
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("//")) return "https:" + u;
-  if (u.startsWith("/public/")) return STORAGE + u;
-  if (u.startsWith("public/")) return STORAGE + "/" + u;
-  if (u.startsWith("/")) return BASE + u;
-  return BASE + "/" + u;
+  const photon = url.match(/^https?:\/\/i[0-3]\.wp\.com\/([^?#]+)/i);
+  if (photon) return "https://" + photon[1];
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith("//")) return "https:" + url;
+  if (url.startsWith("/")) return BASE + url;
+  return BASE + "/" + url;
 }
 
-// طلب HTTP عبر harbor.http مع إعادة محاولة تلقائية لأخطاء 502/503/504/429
-async function httpText(url, headers, retries) {
-  const maxAttempts = retries || 3;
-  let lastErr;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const res = await harbor.http(url, {
-        responseType: "text",
-        headers: headers || HTML_HEADERS,
-      });
-
-      if (res && res.ok) return res.body || "";
-
-      const status = res ? res.status : 0;
-      lastErr = new Error("HTTP " + status + " for " + url);
-
-      if ((status === 429 || status === 502 || status === 503 || status === 504) && attempt < maxAttempts) {
-        await delay(600 * attempt);
-        continue;
-      }
-      throw lastErr;
-    } catch (err) {
-      lastErr = err;
-      if (attempt < maxAttempts) {
-        await delay(600 * attempt);
-        continue;
-      }
-    }
-  }
-  throw lastErr || new Error("Request failed: " + url);
-}
-
-async function httpJson(url) {
-  const text = await httpText(url, API_HEADERS, 3);
-  if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch (e) {
-    return null;
-  }
-}
-
-function cleanHtml(str) {
-  if (!str) return undefined;
-  const cleaned = String(str)
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return cleaned || undefined;
-}
-
-function normalizeStatus(raw) {
-  const s = String(raw || "").toLowerCase();
-  if (s.includes("ongoing") || s.includes("مستمر")) return "Ongoing";
-  if (s.includes("completed") || s.includes("مكتمل")) return "Completed";
-  if (s.includes("hiatus") || s.includes("متوقف")) return "Hiatus";
-  if (s.includes("drop") || s.includes("cancel") || s.includes("ملغي")) return "Cancelled";
-  if (s.includes("coming") || s.includes("قريبا")) return "Upcoming";
-  return raw ? String(raw) : undefined;
-}
-
-function mapPostsToSummaries(payload) {
-  const list =
-    (payload && payload.posts) ||
-    (payload && payload.data && payload.data.posts) ||
-    (payload && payload.data) ||
-    (Array.isArray(payload) ? payload : []);
-
-  const out = [];
-  const seen = {};
-
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i];
-    if (!item) continue;
-    const slug = String(item.slug || item.postSlug || item.id || "").trim();
-    const title = String(item.postTitle || item.title || item.name || "").trim();
-    if (!slug || !title || seen[slug]) continue;
-    seen[slug] = true;
-
-    out.push({
-      id: slug,
-      title: title,
-      cover: abs(item.featuredImage || item.cover || item.thumbnail || item.image),
-    });
-  }
-  return out;
-}
-
-// خطة بديلة: سحب قائمة الأعمال من HTML إذا فشل الـ API
-function scrapeSummariesFromHtml(html) {
-  const doc = harbor.parseHtml(html);
-  const links = doc.querySelectorAll('a[href*="/series/"]');
-  const out = [];
-  const seen = {};
-
-  for (let i = 0; i < links.length; i++) {
-    const a = links[i];
-    const href = a.attr("href") || "";
-    const m = /\/series\/([^/?#]+)\/?$/i.exec(href);
-    if (!m) continue;
-
-    const slug = decodeURIComponent(m[1]);
-    if (seen[slug]) continue;
-
-    const img = a.querySelector("img");
-    const title = (a.attr("title") || (img && img.attr("alt")) || a.text() || "").trim();
-    const cover = img ? abs(img.attr("data-src") || img.attr("src")) : undefined;
-
-    if (!title || !cover) continue;
-    seen[slug] = true;
-    out.push({ id: slug, title: title, cover: cover });
-  }
-  return out;
-}
-
-async function querySeries(params) {
-  const qs = [];
-  for (const key in params) {
-    if (params[key] !== undefined && params[key] !== null && params[key] !== "") {
-      qs.push(encodeURIComponent(key) + "=" + encodeURIComponent(String(params[key])));
-    }
-  }
-  const url = API + "/api/query?" + qs.join("&");
-
-  try {
-    const data = await httpJson(url);
-    const items = mapPostsToSummaries(data);
-    if (items.length > 0) return items;
-  } catch (e) {
-    // ننتقل للبديل عبر HTML
-  }
-
-  // بديل عبر صفحات الموقع (SSR)
-  const fallbackUrl = params.searchTerm
-    ? BASE + "/series?searchTerm=" + encodeURIComponent(params.searchTerm) + "&page=" + (params.page || 1)
-    : BASE + (params.page && params.page > 1 ? "/series?page=" + params.page : "/");
-
-  const html = await httpText(fallbackUrl, HTML_HEADERS, 2);
-  return scrapeSummariesFromHtml(html);
-}
-
-async function fetchPost(slug) {
-  const cleanSlug = String(slug)
-    .replace(/^https?:\/\/[^/]+\/series\//i, "")
-    .replace(/^\/+|\/+$/g, "");
-
-  const data = await httpJson(API + "/api/post?postSlug=" + encodeURIComponent(cleanSlug));
-  return (data && (data.post || data.data)) || data || null;
-}
-
-function parseChapterNumber(ch) {
-  if (ch.number !== undefined && ch.number !== null && ch.number !== "") {
-    return String(ch.number);
-  }
-  if (ch.chapterNumber !== undefined && ch.chapterNumber !== null && ch.chapterNumber !== "") {
-    return String(ch.chapterNumber);
-  }
-  const src = String(ch.slug || ch.title || "");
-  const m = /(\d+(?:\.\d+)?)/.exec(src);
+// "https://azorafly.com/series/return-of-the-mount-hua-sect-76" -> "return-of-the-mount-hua-sect-76"
+function seriesIdFromHref(href) {
+  const m = (href || "").match(
+    /(?:https?:\/\/azorafly\.com)?\/series\/([^/?#]+)\/?(?:[?#].*)?$/i
+  );
   return m ? m[1] : null;
 }
 
-function extractImagesFromPayload(payload) {
-  if (!payload) return [];
-  const ch = payload.chapter || payload.data || payload;
-  let imgs = ch.images || ch.pages || (Array.isArray(ch) ? ch : []);
-  if (!Array.isArray(imgs) || imgs.length === 0) return [];
-
-  // ترتيب الصور حسب order إن وجد
-  const sorted = imgs.slice().sort((a, b) => {
-    const oa = a && typeof a === "object" && a.order !== undefined ? Number(a.order) : 0;
-    const ob = b && typeof b === "object" && b.order !== undefined ? Number(b.order) : 0;
-    return oa - ob;
-  });
-
-  const urls = [];
-  const seen = {};
-  for (let i = 0; i < sorted.length; i++) {
-    const item = sorted[i];
-    const raw = typeof item === "string" ? item : item && (item.url || item.image || item.src);
-    const full = abs(raw);
-    if (full && !seen[full]) {
-      seen[full] = true;
-      urls.push(full);
-    }
-  }
-  return urls;
+// "https://azorafly.com/series/slug/chapter-192" -> "slug/chapter-192"
+function chapterIdFromHref(href) {
+  const m = (href || "").match(
+    /(?:https?:\/\/azorafly\.com)?\/series\/([^/?#]+\/[^/?#]+)\/?(?:[?#].*)?$/i
+  );
+  return m ? m[1] : null;
 }
 
-function extractImagesFromChapterHtml(html) {
-  const urls = [];
-  const seen = {};
-  const isIgnored = (u) =>
-    /nocover|favicon|logo|avatar|banner|discord|icon/i.test(u);
+// Extract numeric chapter value from slug like "chapter-192" or "chapter-61.5"
+function chapterNumberFromSlug(slug, fallbackText) {
+  const fromSlug = (slug || "").match(/(\d+(?:\.\d+)?)/);
+  if (fromSlug) return fromSlug[1];
+  const fromText = (fallbackText || "").match(/(\d+(?:\.\d+)?)/);
+  return fromText ? fromText[1] : "0";
+}
 
-  const add = (raw) => {
-    const full = abs(raw);
-    if (!full || seen[full] || isIgnored(full)) return;
-    seen[full] = true;
-    urls.push(full);
-  };
+function extractSeriesList(doc) {
+  const map = new Map();
 
-  // 1. البحث عن مصفوفة images داخل سكربتات الصفحة
-  const arrMatch = /"images"\s*:\s*\[([\s\S]*?)\]/.exec(html);
-  if (arrMatch) {
-    const matches = arrMatch[1].match(/https?:\/\/[^"'\\\s<>]+/g) || [];
-    for (let i = 0; i < matches.length; i++) add(matches[i]);
-  }
-  if (urls.length > 0) return urls;
+  doc.querySelectorAll("a").forEach((link) => {
+    const href = link.attr("href") || "";
+    const id = seriesIdFromHref(href);
+    if (!id) return;
 
-  // 2. سحب الصور من وسوم <img> في القارئ
-  const doc = harbor.parseHtml(html);
-  const imgs = doc.querySelectorAll("main img, article img, img");
-  for (let i = 0; i < imgs.length; i++) {
-    const raw = imgs[i].attr("data-src") || imgs[i].attr("src") || "";
-    if (/storage\.azorafly\.com|\/upload\//i.test(raw)) {
-      add(raw);
+    const img = link.querySelector("img");
+    const cover = abs(
+      img?.attr("data-src") ||
+        img?.attr("data-original") ||
+        img?.attr("src")
+    );
+    const title = (
+      link.attr("title") ||
+      img?.attr("alt") ||
+      link.text() ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!map.has(id)) {
+      map.set(id, { id, title: title || id, cover });
+    } else {
+      const existing = map.get(id);
+      if (!existing.cover && cover) existing.cover = cover;
+      if (existing.title === id && title) existing.title = title;
     }
-  }
-  return urls;
+  });
+
+  return Array.from(map.values());
 }
 
 const plugin = {
   id: "azorafly",
-  name: "Az
+  name: "Azora Manga",
+  version: "1.0.0",
+
+  async popular(offset, tagId) {
+    const pageSize = 24;
+    const page = Math.floor(offset / pageSize) + 1;
+    let path;
+    if (tagId) {
+      path = "/series?genres=" + encodeURIComponent(tagId) + "&page=" + page;
+    } else {
+      path = page === 1 ? "/" : "/series?page=" + page;
+    }
+    const doc = await getDoc(path);
+    return extractSeriesList(doc);
+  },
+
+  async search(query, offset, tagId) {
+    const pageSize = 24;
+    const page = Math.floor(offset / pageSize) + 1;
+    let path =
+      "/series?searchTerm=" + encodeURIComponent(query) + "&page=" + page;
+    if (tagId) {
+      path += "&genres=" + encodeURIComponent(tagId);
+    }
+    const doc = await getDoc(path);
+    return extractSeriesList(doc);
+  },
+
+  async detail(id) {
+    const doc = await getDoc("/series/" + id);
+    const title = (
+      doc.querySelector("h1 [itemprop='name']")?.text() ||
+      doc.querySelector("h1")?.text() ||
+      ""
+    ).trim();
+    if (!title) return null;
+
+    const cover = abs(
+      doc.querySelector("img[itemprop='image']")?.attr("src") ||
+        doc.querySelector("meta[property='og:image']")?.attr("content")
+    );
+
+    const description = (
+      doc.querySelector("[itemprop='description']")?.text() ||
+      doc.querySelector("meta[name='description']")?.attr("content") ||
+      ""
+    ).trim();
+
+    // Parse status from the <dl> metadata list ("الحالة")
+    let status;
+    const dts = doc.querySelectorAll("dl dt");
+    const dds = doc.querySelectorAll("dl dd");
+    for (let i = 0; i < dts.length && i < dds.length; i++) {
+      const label = (dts[i].text() || "").trim();
+      if (label.includes("الحالة")) {
+        status = (dds[i].text() || "").replace(/\s+/g, " ").trim();
+        break;
+      }
+    }
+
+    const firstChapterLink = doc.querySelector(
+      "section[data-series-tab-panel='chapters'] a[href*='/series/']"
+    );
+    const lastChapter = firstChapterLink
+      ? (firstChapterLink.querySelector("span")?.text() || firstChapterLink.text() || "")
+          .replace(/\s+/g, " ")
+          .trim()
+      : undefined;
+
+    return {
+      id,
+      title,
+      cover,
+      description,
+      status,
+      author: undefined,
+      lastChapter,
+    };
+  },
+
+  async chapters(id) {
+    const doc = await getDoc("/series/" + id);
+    const seen = new Set();
+    const chapters = [];
+
+    const scope =
+      doc.querySelector("section[data-series-tab-panel='chapters']") || doc;
+
+    scope.querySelectorAll("a").forEach((link) => {
+      const href = link.attr("href") || "";
+      const chapId = chapterIdFromHref(href);
+      if (!chapId || !chapId.startsWith(id + "/") || seen.has(chapId)) return;
+
+      const slug = chapId.split("/").pop();
+      const numText = (link.querySelector("span")?.text() || "").trim();
+      const subTitle = (link.querySelector(".line-clamp-1")?.text() || "").trim();
+      const number = chapterNumberFromSlug(slug, numText);
+      const title = subTitle
+        ? (numText || "الفصل " + number) + " - " + subTitle
+        : numText || "الفصل " + number;
+
+      seen.add(chapId);
+      chapters.push({
+        id: chapId,
+        chapter: number,
+        title,
+        volume: null,
+        pages: 0,
+        language: "ar",
+      });
+    });
+
+    chapters.sort(
+      (a, b) => (parseFloat(b.chapter) || 0) - (parseFloat(a.chapter) || 0)
+    );
+
+    return chapters;
+  },
+
+  async pageUrls(chapterId) {
+    const doc = await getDoc("/series/" + chapterId);
+
+    // 1. Direct reader images
+    let urls = doc
+      .querySelectorAll("img[data-reader-page-image='true']")
+      .map((img) =>
+        abs(
+          img.attr("data-src") ||
+            img.attr("data-original") ||
+            img.attr("src")
+        )
+      )
+      .filter(Boolean);
+
+    // 2. Fallback to SSR metadata <meta itemprop="image"> inside articleBody
+    if (!urls.length) {
+      urls = doc
+        .querySelectorAll("section[itemprop='articleBody'] meta[itemprop='image']")
+        .map((m) => abs(m.attr("content")))
+        .filter(Boolean);
+    }
+
+    return urls;
+  },
+
+  async tags() {
+    const doc = await getDoc("/series");
+    const seen = new Set();
+    const tags = [];
+
+    doc.querySelectorAll("a[href*='genres=']").forEach((a) => {
+      const href = a.attr("href") || "";
+      const m = href.match(/[?&]genres=([^&]+)/);
+      if (!m) return;
+      const id = decodeURIComponent(m[1]);
+      const name = (a.text() || "").trim();
+      if (!id || !name || seen.has(id)) return;
+      seen.add(id);
+      tags.push({ id, name, group: "التصنيف" });
+    });
+
+    return tags;
+  },
+};
+
+return plugin;
