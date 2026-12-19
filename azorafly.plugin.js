@@ -1,4 +1,4 @@
-// AzoraFly (ازورا مانجا) - Harbor Plugin v1.0.3
+// AzoraFly (ازورا مانجا) - Harbor Plugin v1.0.4
 
 const BASE = "https://azorafly.com";
 const API = "https://api.azorafly.com";
@@ -183,7 +183,6 @@ function sliceBalanced(str, startIdx, openCh, closeCh) {
   return "";
 }
 
-// تحليل الحقول المباشرة داخل كائن Seroval مثل {id:697,slug:"...",isLocked:!1}
 function parseShallowSerovalObject(objStr) {
   const out = {};
   if (!objStr || objStr[0] !== "{") return out;
@@ -203,7 +202,6 @@ function parseShallowSerovalObject(objStr) {
     }
     if (i >= len || objStr[i] === "}") break;
 
-    // قراءة اسم المفتاح (مع أو بدون علامات تنصيص)
     let key = "";
     if (objStr[i] === '"' || objStr[i] === "'") {
       const q = objStr[i++];
@@ -225,7 +223,6 @@ function parseShallowSerovalObject(objStr) {
     i++;
     skipWs();
 
-    // تخطي البادئة $R[123]=
     if (objStr[i] === "$" && objStr[i + 1] === "R" && objStr[i + 2] === "[") {
       const eqIdx = objStr.indexOf("=", i);
       if (eqIdx !== -1 && eqIdx < i + 16) {
@@ -236,7 +233,6 @@ function parseShallowSerovalObject(objStr) {
 
     if (!key) break;
 
-    // قراءة القيمة
     const ch = objStr[i];
     if (ch === '"' || ch === "'") {
       const q = objStr[i++];
@@ -521,7 +517,7 @@ function mapRawChapters(rawChapters, seriesSlug) {
       : rawTitle || undefined;
 
     out.push({
-      id: ch.id ? seriesSlug + "/" + chSlug + "::" + ch.id : seriesSlug + "/" + chSlug,
+      id: seriesSlug + "/" + chSlug,
       chapter: num,
       title: title,
       volume: ch.volume ? String(ch.volume) : null,
@@ -536,7 +532,12 @@ function mapRawChapters(rawChapters, seriesSlug) {
 function extractImagesFromPayload(payload) {
   if (!payload) return [];
   const ch = payload.chapter || payload.data || payload;
-  const imgs = ch.images || ch.pages || (Array.isArray(ch) ? ch : []);
+  const imgs =
+    ch.publicImages ||
+    ch.readerImages ||
+    ch.images ||
+    ch.pages ||
+    (Array.isArray(ch) ? ch : []);
   if (!Array.isArray(imgs) || imgs.length === 0) return [];
 
   const sorted = imgs.slice().sort((a, b) => {
@@ -549,7 +550,10 @@ function extractImagesFromPayload(payload) {
   const seen = {};
   for (let i = 0; i < sorted.length; i++) {
     const item = sorted[i];
-    const raw = typeof item === "string" ? item : item && (item.url || item.image || item.src);
+    const raw =
+      typeof item === "string"
+        ? item
+        : item && (item.url || item.displaySrc || item.image || item.src);
     const full = abs(raw);
     if (full && !seen[full]) {
       seen[full] = true;
@@ -563,7 +567,7 @@ function extractImagesFromChapterHtml(html) {
   const urls = [];
   const seen = {};
   const isIgnored = (u) =>
-    /nocover|favicon|logo|avatar|banner|discord|icon|c925c7f3-2310-4e90-9b62-7fae04fe1c36|09271f61-c767-4665-a908-51c83e5ff36d|\/chapter\/featured\//i.test(u);
+    /nocover|favicon|logo|avatar|banner|discord|icon|emotes|c925c7f3-2310-4e90-9b62-7fae04fe1c36|09271f61-c767-4665-a908-51c83e5ff36d|\/chapter\/featured\//i.test(u);
 
   const add = (raw) => {
     const full = abs(raw);
@@ -572,9 +576,9 @@ function extractImagesFromChapterHtml(html) {
     urls.push(full);
   };
 
-  // 1. استخراج الصور من مصفوفة images أو pages داخل Seroval ($_TSR.router)
+  // 1. استخراج الصور من publicImages و readerImages داخل Seroval ($_TSR.router)
   const tsr = getTsrChunk(html);
-  const imgKeys = ["images", "pages", "chapterImages"];
+  const imgKeys = ["publicImages", "readerImages", "images", "pages", "chapterImages"];
 
   for (let k = 0; k < imgKeys.length; k++) {
     const arrays = findSerovalArrays(tsr, imgKeys[k]);
@@ -586,7 +590,6 @@ function extractImagesFromChapterHtml(html) {
         for (let j = 0; j < extracted.length; j++) add(extracted[j]);
         if (urls.length > 0) return urls;
       } else {
-        // مصفوفة نصوص مباشرة ["https://...", ...]
         const matches = arrays[a].match(/"(https?:\/\/[^"\\]+)"/g) || [];
         for (let j = 0; j < matches.length; j++) {
           add(decodeJsString(matches[j].slice(1, -1)));
@@ -596,14 +599,32 @@ function extractImagesFromChapterHtml(html) {
     }
   }
 
-  // 2. بديل: سحب الصور من وسوم <img> داخل القارئ
+  // 2. بديل مباشر من وسوم القارئ في DOM
   const doc = harbor.parseHtml(html);
-  const imgs = (doc.querySelector("main") || doc).querySelectorAll("img");
-  for (let i = 0; i < imgs.length; i++) {
-    const src = firstImgSrc(imgs[i]);
-    if (src && /storage\.azorafly\.com|\/upload\//i.test(src)) {
-      add(src);
-    }
+  const readerImgs = doc.querySelectorAll('img[data-reader-page-image="true"]');
+  for (let i = 0; i < readerImgs.length; i++) {
+    add(firstImgSrc(readerImgs[i]));
+  }
+  if (urls.length > 0) return urls;
+
+  const wrapperImgs = doc.querySelectorAll(".comic-images-wrapper img");
+  for (let i = 0; i < wrapperImgs.length; i++) {
+    add(firstImgSrc(wrapperImgs[i]));
+  }
+  if (urls.length > 0) return urls;
+
+  // 3. بديل عبر وسوم <meta itemProp="image"> داخل articleBody
+  const metaImgs = doc.querySelectorAll('section[itemprop="articleBody"] meta[itemprop="image"]');
+  for (let i = 0; i < metaImgs.length; i++) {
+    add(metaImgs[i].attr("content"));
+  }
+  if (urls.length > 0) return urls;
+
+  // 4. بديل أخير عبر Regex لروابط displaySrc
+  const re = /displaySrc\s*:\s*"(https?:\/\/[^"\\]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    add(decodeJsString(m[1]));
   }
   return urls;
 }
@@ -615,7 +636,6 @@ const plugin = {
   async popular(offset, tagId) {
     const page = Math.floor((offset || 0) / PER_PAGE) + 1;
 
-    // 1. محاولة سريعة من الـ API
     const apiUrl =
       API +
       "/api/query?page=" +
@@ -628,7 +648,6 @@ const plugin = {
     const apiItems = mapPostsToSummaries(apiData);
     if (apiItems.length > 0) return apiItems;
 
-    // 2. بديل من صفحة قائمة المانجا (/series)
     const seriesUrl =
       BASE +
       "/series?page=" +
@@ -644,7 +663,6 @@ const plugin = {
 
     const page = Math.floor((offset || 0) / PER_PAGE) + 1;
 
-    // 1. محاولة سريعة عبر الـ API
     const apiUrl =
       API +
       "/api/query?page=" +
@@ -658,7 +676,6 @@ const plugin = {
     const apiItems = mapPostsToSummaries(apiData);
     if (apiItems.length > 0) return apiItems;
 
-    // 2. بديل مباشر من صفحة البحث في الموقع
     const searchUrl =
       BASE +
       "/series?searchTerm=" +
@@ -675,7 +692,6 @@ const plugin = {
     const html = await fetchSeriesPage(slug);
     const tsr = getTsrChunk(html);
 
-    // 1. استخراج مباشر ودقيق من كائن post داخل Seroval
     const postBlock = findSerovalObject(tsr, "post", "postTitle:");
     if (postBlock) {
       const post = parseShallowSerovalObject(postBlock);
@@ -695,7 +711,6 @@ const plugin = {
       };
     }
 
-    // 2. بديل عبر DOM في حال تغير شكل الصفحة
     const doc = harbor.parseHtml(html);
     const title = (
       doc.querySelector('h1 [itemprop="name"]')?.text() ||
@@ -725,14 +740,12 @@ const plugin = {
     const post = postBlock ? parseShallowSerovalObject(postBlock) : {};
     const seriesSlug = post.slug || slug;
 
-    // 1. استخراج جميع الفصول مباشرة من initialChapters داخل Seroval
     let rawChapters = [];
     const chArrays = findSerovalArrays(tsr, "initialChapters");
     if (chArrays.length > 0) {
       rawChapters = splitTopLevelObjects(chArrays[0]).map(parseShallowSerovalObject);
     }
 
-    // إذا كان العدد الكلي للفصول أكبر مما في initialChapters، نكمل من الـ API
     const totalMatch = /\btotalChapterCount\s*:\s*(\d+)/.exec(tsr);
     const totalCount = totalMatch ? Number(totalMatch[1]) : 0;
 
@@ -755,7 +768,6 @@ const plugin = {
       return mapRawChapters(rawChapters, seriesSlug);
     }
 
-    // 2. بديل أخير: سحب الفصول من روابط الصفحة (مع تجاهل زر "اقرأ الكوميك")
     const doc = harbor.parseHtml(html);
     const panel = doc.querySelector('[data-series-tab-panel="chapters"]') || doc.querySelector("main") || doc;
     const links = panel.querySelectorAll('a[href*="/series/"]');
@@ -787,38 +799,29 @@ const plugin = {
   },
 
   async pageUrls(chapterId) {
-    const parts = String(chapterId || "").split("::");
-    const pathPart = parts[0].replace(/^\/+|\/+$/g, "");
-    const numId = parts[1] || "";
-    const segs = pathPart.split("/");
-    const seriesSlug = segs[0] || "";
-    const chapterSlug = segs[1] || pathPart;
+    const cleanPath = String(chapterId || "")
+      .split("::")[0]
+      .replace(/^https?:\/\/[^/]+\/series\//i, "")
+      .replace(/^\/?series\//i, "")
+      .replace(/^\/+|\/+$/g, "");
 
-    // 1. قراءة صفحة الفصل مباشرة واستخراج الصور من Seroval أو القارئ
-    try {
-      const html = await httpText(BASE + "/series/" + pathPart, HTML_HEADERS, 2);
-      const urls = extractImagesFromChapterHtml(html);
-      if (urls.length > 0) return urls;
-    } catch (e) {}
+    const segs = cleanPath.split("/").filter(Boolean);
+    const encodedPath = segs.map((s) => encodeURIComponent(s)).join("/");
 
-    // 2. بديل عبر الـ API إن كانت الصور تُجلب من طرف المتصفح فقط
-    if (numId) {
-      const data = await httpJsonSafe(API + "/api/chapter?chapterId=" + encodeURIComponent(numId), 1);
-      const urls = extractImagesFromPayload(data);
-      if (urls.length > 0) return urls;
-    }
+    const html = await httpText(BASE + "/series/" + encodedPath, HTML_HEADERS, 2);
+    const urls = extractImagesFromChapterHtml(html);
+    if (urls.length > 0) return urls;
 
-    if (seriesSlug && chapterSlug) {
+    if (segs.length >= 2) {
       const data = await httpJsonSafe(
         API +
           "/api/chapter?postSlug=" +
-          encodeURIComponent(seriesSlug) +
+          encodeURIComponent(segs[0]) +
           "&chapterSlug=" +
-          encodeURIComponent(chapterSlug),
+          encodeURIComponent(segs[1]),
         1
       );
-      const urls = extractImagesFromPayload(data);
-      if (urls.length > 0) return urls;
+      return extractImagesFromPayload(data);
     }
 
     return [];
